@@ -67,6 +67,7 @@ library
       Render.Syntax.Common
       Render.Syntax.Common.BuiltInOp
       Render.Syntax.Typed
+      Render.Types
       Server
       Server.Config
       Server.FileState

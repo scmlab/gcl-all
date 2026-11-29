@@ -3,7 +3,7 @@
 -- | To replace those instances in Render.Syntax.Common
 module Render.Syntax.Common.BuiltInOp where
 
-import Render.Class (Render (..))
+import Render.Types (Render (render))
 import Syntax.Common.BuiltInOp
 import Syntax.Parser.Lexer (Tok (..))
 import Prelude hiding (Ordering (..))

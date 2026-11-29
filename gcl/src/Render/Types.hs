@@ -1,0 +1,68 @@
+{-# LANGUAGE FlexibleInstances #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+module Render.Types where
+
+import Data.Text (Text)
+import qualified Data.Text as Text
+import Prettyprinter (Doc)
+import qualified Prettyprinter as Doc
+import qualified Prettyprinter.Render.Text as Text
+import Render.Element
+import Syntax.Common.BuiltInOp
+
+-- | Describing the precedence context of an expression:
+-- AppHOLE,OpHOLE means the expression at issue (whether it needs parentheses or not) is at the parent's operator's right side,
+--  denotes as like: "f {a + b}", "a * {b + c}" (the curly braces denotes the HOLE)
+-- HOLEApp, HOLEOp then denotes things like: "{f} b " "{a * b} + c"
+data PrecContext
+  = NoContext
+  | AppHOLE
+  | HOLEApp
+  | OpHOLE Op
+  | HOLEOp Op
+  deriving (Show, Eq)
+
+-- | Typeclass for rendering Inline Elements
+class Render a where
+  render :: a -> Inlines
+  renderPrec :: PrecContext -> a -> Inlines
+
+  render = renderPrec NoContext
+  renderPrec = const render
+
+--------------------------------------------------------------------------------
+
+-- | Other instances of Render
+instance Render String where
+  render = textE . Text.pack
+
+instance Render Text where
+  render = textE
+
+instance Render Int where
+  render = render . show
+
+instance Render Integer where
+  render = render . show
+
+instance Render Bool where
+  render = render . show
+
+instance Render (Doc ann) where
+  render = textE . Text.renderStrict . Doc.layoutPretty Doc.defaultLayoutOptions
+
+instance (Render a) => Render (Maybe a) where
+  render Nothing = "Nothing"
+  render (Just a) = "Just" <+> render a
+
+instance (Render a, Render b) => Render (a, b) where
+  render (a, b) = "(" <+> render a <+> "," <+> render b <+> ")"
+
+-- seperated by commas
+-- instance Render a => Render [a] where
+--   render xs = punctuateE "," . map render
+--       "[" <> Inlines $ pure $ Horz (punctuate "," (map render xs)) <> "]"
+
+renderManySepByComma :: (Render a) => [a] -> Inlines
+renderManySepByComma = punctuateE "," . map render

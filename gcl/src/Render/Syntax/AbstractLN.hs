@@ -2,10 +2,12 @@
 
 module Render.Syntax.AbstractLN where
 
-import Render.Class
+import qualified Data.Map as Map
 import Render.Element
 import Render.Syntax.Common.BuiltInOp ()
+import Render.Types
 import Syntax.AbstractLN
+import Syntax.AbstractLN.Scope (openCaseBranch, openLam, openQuant, openTForall, renameBinders)
 import Syntax.Common.BuiltInOp
 
 -- | Literals
@@ -17,23 +19,64 @@ instance Render Lit where
 
 -- | Expressions
 instance Render Expr where
-  renderPrec _ (Lit lit r) = tempHandleMaybeRange r $ render lit
-  renderPrec _ (Var var' r) = tempHandleMaybeRange r $ render var'
+  renderPrec _ (Lit lit _) = render lit
+  renderPrec _ (Var var' _) = render var'
   renderPrec ctx (Chain chain) = case chain of
     Pure e _ -> renderPrec ctx e
     More _ op _ _ -> parensIf ctx (Just op) (render chain)
-  -- ChAoS(Render): Have to swap out OP type to BuiltInOp one in order to render it
-  renderPrec _ (App (App (Lit (Op op) _) left _) right _) = undefined
-  renderPrec _ (App (Lit (Op op) _) e _) = undefined
+  renderPrec ctx (App (App (Lit (Op op) _) left _) right _) =
+    case op of
+      ArrIdx ->
+        renderIndexBase left <> "[" <> render right <> "]"
+      Pr ->
+        parensE ((render left <> ",") <+> render right)
+      _ ->
+        case Map.lookup op classificationMap of
+          Just (fixity, _)
+            | fixity `elem` [Infix, InfixL, InfixR] ->
+                parensIf ctx (Just op) $
+                  renderPrec (HOLEOp op) left
+                    <+> render op
+                    <+> renderPrec (OpHOLE op) right
+          _ ->
+            parensIf ctx Nothing $
+              parensE (render op)
+                <+> renderPrec AppHOLE left
+                <+> renderPrec AppHOLE right
+    where
+      renderIndexBase :: Expr -> Inlines
+      renderIndexBase expr = case expr of
+        Var {} -> render expr
+        App (App (Lit (Op ArrIdx) _) _ _) _ _ -> render expr
+        _ -> parensE (render expr)
+
+      renderIndexArg :: Expr -> Inlines
+      renderIndexArg expr = case expr of
+        Lit {} -> render expr
+        Quant {} -> render expr
+        EHole {} -> render expr
+        _ -> renderIndexBase expr
+  renderPrec ctx (App (Lit (Op op) _) operand _) =
+    case Map.lookup op classificationMap of
+      Just (Prefix, _) ->
+        parensIf ctx (Just op) $
+          render op <+> renderPrec (OpHOLE op) operand
+      Just (Postfix, _) ->
+        parensIf ctx (Just op) $
+          renderPrec (HOLEOp op) operand <+> render op
+      _ ->
+        parensIf ctx Nothing $
+          parensE (render op) <+> renderPrec AppHOLE operand
   renderPrec ctx (App f e _) =
     -- should only be normal applications
     parensIf ctx Nothing $ renderPrec HOLEApp f <+> renderPrec AppHOLE e
-  renderPrec ctx (Lam p q _) = case ctx of
+  renderPrec ctx expr@(Lam {}) = case ctx of
     NoContext -> body
     _ -> parensE body
     where
+      (p, q) = openLam [] expr
       body = "λ" <+> render p <+> "→" <+> render q
-  renderPrec _ (Quant opExpr xs r t _) =
+  renderPrec _ expr@(Quant {}) =
     "⟨"
       <+> renderQOp op
       <+> horzE (map render xs)
@@ -43,6 +86,8 @@ instance Render Expr where
       <+> render t
       <+> "⟩"
     where
+      (opExpr, xs, r, t) = openQuant [] expr
+
       op = case opExpr of
         Lit op' _ -> op'
         _ -> error "Not a supported quantifier operator"
@@ -53,8 +98,18 @@ instance Render Expr where
       renderQOp (Op Mul) = "Π"
       renderQOp (Op op') = render op'
       renderQOp op' = render op'
-  renderPrec _ (Case expr cases _) =
-    "case" <+> render expr <+> "of" <+> vertE (map render cases)
+  renderPrec ctx (Case expr cases _) =
+    case ctx of
+      NoContext -> body
+      _ -> parensE body
+    where
+      body = vertE (header : map renderBranch cases)
+      header = "case" <+> render expr <+> "of"
+
+      renderBranch branch@(pat, _) =
+        let (binders, rhs) = openCaseBranch [] branch
+            pat' = renameBinders binders pat
+         in "  " <> (render pat' <+> "->" <+> render rhs)
   renderPrec _ (EHole hole) = render hole
 
 -- ChAoS(Render): This doesn't reflect correct grouping.
@@ -83,9 +138,8 @@ instance Render Hole where
       digitToSubscript '9' = '₉'
       digitToSubscript c = c
 
--- ChAoS(Render): How should we treat range in PattConstructor?
 instance Render Pattern where
-  renderPrec _ (PattBinder binder r) = tempHandleMaybeRange r $ render binder
+  renderPrec _ (PattBinder binder _) = render binder
   renderPrec _ (PattWildcard _) = "_"
   renderPrec _ (PattConstructor (Left (Op Pr)) _ [left, right]) =
     parensE $ (render left <> ",") <+> render right
@@ -103,10 +157,10 @@ instance Render Pragma where
 
 -- | Type
 
--- ChAoS(Render): What's the correct notation?
+-- ChAoS(Render): BName should be processed with Scope into FName before rendering.
 instance Render Var where
   render (FName name) = render name
-  render (BName idx) = "#" <> render idx
+  render (BName _) = error "Unconverted bound name"
 
 instance Render TBuiltIn where
   render TInt = "Int"
@@ -114,19 +168,35 @@ instance Render TBuiltIn where
   render TChar = "Char"
   -- ChAoS(Render): failsafe fallback solutions
   render TArray = "[]"
-  render TArrow = "->"
+  render TArrow = "(->)"
   render TPair = "(,)"
 
 instance Render Type where
   renderPrec _ (TLit builtIn _) = render builtIn
   renderPrec _ (TVar var' _) = render var'
   renderPrec _ (TApp (TLit TArray _) ty _) = "[" <> render ty <> "]"
-  -- ChAoS(Render): Have to swap out OP type to BuiltInOp one in order to render it
-  renderPrec ctx (TApp (TApp (TLit TArrow _) fTy _) eTy _) = undefined
-  renderPrec ctx (TApp (TApp (TLit TPair _) fTy _) eTy _) = undefined
+  renderPrec ctx (TApp (TApp (TLit TArrow _) fTy _) eTy _) =
+    case ctx of
+      NoContext -> body
+      _ -> parensE body
+    where
+      fTyBody = render fTy
+      fTyBody' = case fTy of
+        TApp (TApp (TLit TArrow _) _ _) _ _ -> parensE fTyBody
+        TForall {} -> parensE fTyBody
+        _ -> fTyBody
+      body = fTyBody' <+> "->" <+> render eTy
+  renderPrec _ (TApp (TApp (TLit TPair _) fTy _) eTy _) =
+    parensE ((render fTy <> ",") <+> render eTy)
   renderPrec ctx (TApp lTy rTy _) =
     parensIf ctx Nothing $ renderPrec HOLEApp lTy <+> renderPrec AppHOLE rTy
-  renderPrec ctx (TForall binders tys _) = undefined
+  renderPrec ctx ty@(TForall {}) =
+    case ctx of
+      NoContext -> body
+      _ -> parensE body
+    where
+      (binders, ty') = openTForall [] ty
+      body = ("∀" <+> horzE (map render binders)) <> "." <+> render ty'
   renderPrec _ TType = "*"
 
 ------------------------------------------------
@@ -177,10 +247,8 @@ parensIf pc mop = case isomerismOfContextAndCurrentOp pc mop of
       NoContext -> False
       AppHOLE -> False
       HOLEApp -> False
-      -- ChAoS(Render): Have to swap out OP type to BuiltInOp one
-      _ -> error "Not implemented yet"
-    -- OpHOLE op -> isChainOp' (Just op)
-    -- HOLEOp op -> isChainOp' (Just op)
+      OpHOLE op -> isChainOp' (Just op)
+      HOLEOp op -> isChainOp' (Just op)
 
     isChainOp' :: Maybe Op -> Bool
     isChainOp' = maybe False isChainOp
@@ -192,10 +260,8 @@ parensIf pc mop = case isomerismOfContextAndCurrentOp pc mop of
       HOLEApp -> True
       _ -> False
     sameOpSym' pc' (Just op) = case pc' of
-      -- ChAoS(Render): Have to swap out OP type to BuiltInOp one
-      _ -> error "Not implemented yet"
-      -- OpHOLE pcop -> pcop == op
-      -- HOLEOp pcop -> pcop == op
+      OpHOLE pcop -> pcop == op
+      HOLEOp pcop -> pcop == op
       _ -> False
 
     isAssocOp' :: Maybe Op -> Bool
@@ -210,11 +276,8 @@ parensIf pc mop = case isomerismOfContextAndCurrentOp pc mop of
       NoContext -> 99999
       AppHOLE -> precOf' Nothing
       HOLEApp -> precOf' Nothing
-      -- ChAoS(Render): Have to swap out OP type to BuiltInOp one
-      _ -> error "Not implemented yet"
-
--- OpHOLE op -> precOf op
--- HOLEOp op -> precOf op
+      OpHOLE op -> precOf op
+      HOLEOp op -> precOf op
 
 data Isomerism = Cis | Trans deriving (Show) -- taking the concept from chemistry
 
