@@ -2,7 +2,6 @@
 
 module Render.Syntax.AbstractLN where
 
-import qualified Data.Map as Map
 import Render.Element
 import Render.Syntax.Common.BuiltInOp ()
 import Render.Types
@@ -24,49 +23,30 @@ instance Render Expr where
   renderPrec ctx (Chain chain) = case chain of
     Pure e _ -> renderPrec ctx e
     More _ op _ _ -> parensIf ctx (Just op) (render chain)
-  renderPrec ctx (App (App (Lit (Op op) _) left _) right _) =
-    case op of
-      ArrIdx ->
-        renderIndexBase left <> "[" <> render right <> "]"
-      Pr ->
-        parensE ((render left <> ",") <+> render right)
-      _ ->
-        case Map.lookup op classificationMap of
-          Just (fixity, _)
-            | fixity `elem` [Infix, InfixL, InfixR] ->
-                parensIf ctx (Just op) $
-                  renderPrec (HOLEOp op) left
-                    <+> render op
-                    <+> renderPrec (OpHOLE op) right
-          _ ->
-            parensIf ctx Nothing $
-              parensE (render op)
-                <+> renderPrec AppHOLE left
-                <+> renderPrec AppHOLE right
+  renderPrec _ (App (App (Lit (Op ArrIdx) _) left _) right _) =
+    renderIndexBase left <> "[" <> render right <> "]"
     where
       renderIndexBase :: Expr -> Inlines
       renderIndexBase expr = case expr of
         Var {} -> render expr
         App (App (Lit (Op ArrIdx) _) _ _) _ _ -> render expr
         _ -> parensE (render expr)
-
-      renderIndexArg :: Expr -> Inlines
-      renderIndexArg expr = case expr of
-        Lit {} -> render expr
-        Quant {} -> render expr
-        EHole {} -> render expr
-        _ -> renderIndexBase expr
-  renderPrec ctx (App (Lit (Op op) _) operand _) =
-    case Map.lookup op classificationMap of
-      Just (Prefix, _) ->
-        parensIf ctx (Just op) $
-          render op <+> renderPrec (OpHOLE op) operand
-      Just (Postfix, _) ->
-        parensIf ctx (Just op) $
-          renderPrec (HOLEOp op) operand <+> render op
-      _ ->
-        parensIf ctx Nothing $
-          parensE (render op) <+> renderPrec AppHOLE operand
+  renderPrec _ (App (App (Lit (Op Pr) _) left _) right _) =
+    parensE ((render left <> ",") <+> render right)
+  renderPrec ctx (App expr@(App (Lit (Op op) _) left _) right _) = case classify op of
+    (fixity, _)
+      | fixity `elem` [Infix, InfixL, InfixR] ->
+          parensIf ctx (Just op) $
+            renderPrec (HOLEOp op) left
+              <+> render op
+              <+> renderPrec (OpHOLE op) right
+    _ ->
+      parensIf ctx Nothing $
+        renderPrec HOLEApp expr <+> renderPrec AppHOLE right
+  renderPrec ctx (App (Lit (Op op) _) operand _) = case classify op of
+    (Prefix, _) -> parensIf ctx (Just op) $ render op <+> renderPrec (OpHOLE op) operand
+    (Postfix, _) -> parensIf ctx (Just op) $ renderPrec (HOLEOp op) operand <+> render op
+    _ -> error "erroneous syntax given to render"
   renderPrec ctx (App f e _) =
     -- should only be normal applications
     parensIf ctx Nothing $ renderPrec HOLEApp f <+> renderPrec AppHOLE e
