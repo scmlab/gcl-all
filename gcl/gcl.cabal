@@ -54,9 +54,11 @@ library
       Pretty.Concrete
       Pretty.Error
       Pretty.Predicate
+      Pretty.TestLN
       Pretty.Typed
       Pretty.Util
       Pretty.Variadic
+      PrettyFile
       Render
       Render.Class
       Render.Element

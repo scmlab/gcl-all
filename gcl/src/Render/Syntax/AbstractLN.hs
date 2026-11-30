@@ -175,8 +175,9 @@ instance Render Type where
       NoContext -> body
       _ -> parensE body
     where
-      (binders, ty') = openTForall [] ty
-      body = ("∀" <+> horzE (map render binders)) <> "." <+> render ty'
+      body = case openTForall [] ty of
+        ([], ty') -> render ty'
+        (binders, ty') -> ("∀" <+> horzE (map render binders)) <> "." <+> render ty'
   renderPrec _ TType = "*"
 
 ------------------------------------------------

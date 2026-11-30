@@ -1,15 +1,17 @@
 {-# LANGUAGE FlexibleInstances #-}
+{-# LANGUAGE OverloadedStrings #-}
 
 module Pretty.AbstractLN where
 
-import GCL.Range
+import qualified Data.Text as Text
 import Pretty.Common ()
-import Pretty.Util (DocWithRange)
 import Prettyprinter
 import Render.Syntax.AbstractLN ()
 import Render.Types
 import qualified Render.Types as LN
 import Syntax.AbstractLN
+import Syntax.AbstractLN.Scope (openProgram)
+import Syntax.Common.Types (Name)
 
 fromRenderLN :: (LN.Render a) => a -> Doc ann
 fromRenderLN x = pretty (LN.render x)
@@ -20,19 +22,129 @@ fromRenderPrecLN n x = pretty (LN.renderPrec n x)
 class PrettyPrec a where
   prettyPrec :: PrecContext -> a -> Doc ann
 
-class PrettyWithRange a where
-  prettyWithRange :: a -> DocWithRange ann
-
-instance (PrettyWithRange a, PrettyWithRange b) => PrettyWithRange (Either a b) where
-  prettyWithRange (Left x) = prettyWithRange x
-  prettyWithRange (Right x) = prettyWithRange x
-
 instance (PrettyPrec a, PrettyPrec b) => PrettyPrec (Either a b) where
   prettyPrec i (Left x) = prettyPrec i x
   prettyPrec i (Right x) = prettyPrec i x
 
-instance (PrettyWithRange a) => PrettyWithRange [a] where
-  prettyWithRange = mconcat . map prettyWithRange
+-- | Program
+instance Pretty Program where
+  pretty program =
+    vsep
+      [ "-- Consts",
+        consts'',
+        "-- Vars",
+        vars'',
+        "-- Definitions",
+        "{:",
+        indent 2 $
+          vsep
+            [ "-- Types",
+              typs',
+              "-- Constructors",
+              ctors',
+              "-- Vals",
+              vals''
+            ],
+        ":}",
+        "-- Properties",
+        props'',
+        "-- Program",
+        prog'',
+        "-- Pragma",
+        pragma''
+      ]
+    where
+      (typs, ctors, vals', consts', vars', props', prog', pragma') = openProgram [] program
+      typs' = vsep $ map prettyType typs
+      ctors' = vsep $ map prettyCtor ctors
+      vals'' = concatWith (\a b -> a <> line <> line <> b) $ map prettyVal vals'
+      consts'' = vsep $ map (("con" <+>) . prettyVar) consts'
+      vars'' = vsep $ map (("var" <+>) . prettyVar) vars'
+      props'' = vsep $ map pretty props'
+      prog'' = vsep $ map pretty prog'
+      pragma'' = vsep $ map pretty pragma'
+
+      prettyType :: (Name, Int) -> Doc ann
+      prettyType (tyName, arity) = "data" <+> pretty tyName <+> hsep (punctuate " " (map pretty (arityToPseudoParams arity)))
+
+      prettyCtor :: (Name, Type) -> Doc ann
+      prettyCtor (ctorName, typ) = pretty ctorName <+> ":" <+> pretty typ
+
+      prettyVal :: (Name, Maybe Type, Maybe Expr) -> Doc ann
+      prettyVal (name, typ, expr) = case (typ, expr) of
+        (Just typ', Just expr') -> vsep [prettySig typ', prettyDef expr']
+        (Just typ', Nothing) -> prettySig typ'
+        (Nothing, Just expr') -> prettyDef expr'
+        (Nothing, Nothing) -> error "erroneous syntax given to render"
+        where
+          prettySig typ' = pretty name <+> ":" <+> pretty typ'
+          prettyDef expr' = pretty name <+> "=" <+> pretty expr'
+
+      prettyVar :: (Name, Type) -> Doc ann
+      prettyVar (name, typ) = pretty name <+> ":" <+> pretty typ
+
+      arityToPseudoParams arity =
+        take arity $
+          map Text.singleton ['a' .. 'z']
+            ++ map (("t" <>) . Text.pack . show) [0 :: Int ..]
+
+--------------------------------------------------------------------------------
+
+-- | Stmt
+instance Pretty Stmt where
+  pretty (Skip _) = "skip"
+  pretty (Abort _) = "abort"
+  pretty (Assign xs _) =
+    hsep (punctuate "," (map (either pretty pretty) lhs))
+      <+> ":="
+      <+> hsep
+        (punctuate "," (map pretty rhs))
+    where
+      (lhs, rhs) = unzip xs
+  pretty (AAssign x i e _) =
+    pretty x <> "[" <> pretty i <> "]" <> ":=" <> pretty e
+  pretty (Assert p _) = "{ " <> pretty p <> " }"
+  pretty (LoopInvariant p bnd _) =
+    "{ " <> pretty p <> " , bnd: " <> pretty bnd <> " }"
+  pretty (Do gdCmds _) = prettyGuarded "do" "od" gdCmds
+  pretty (If gdCmds _) = prettyGuarded "if" "fi" gdCmds
+  pretty (Spec content _) = "[!" <> pretty content <> "!]"
+  -- pretty (Proof anchor contents _) =
+  --   -- "{-" <> vsep (map (\x -> pretty x <> line) anchors) <> "-}"
+  --   "{- #" <> pretty anchor <> line <> pretty contents <> line <> "-}"
+  pretty (Alloc x es _) =
+    pretty x
+      <+> ":="
+      <+> "new ("
+      <+> hsep (punctuate ", " (map pretty es))
+      <+> ")"
+  pretty (HLookup x e _) = pretty x <+> ":=" <+> pretty e <> "*"
+  pretty (HMutate e1 e2 _) = pretty e1 <> "*" <+> ":=" <+> pretty e2
+  pretty (Dispose e _) = "free" <+> pretty e
+
+-- Inlines first GdCmd to opening, and renders remains GdCmds as individual guards on different lines.
+prettyGuarded :: Doc ann -> Doc ann -> [GdCmd] -> Doc ann
+prettyGuarded opening closing [] = vsep [opening, closing]
+prettyGuarded opening closing (first : rest) =
+  vsep $
+    [opening <+> pretty first]
+      ++ map ((" |" <+>) . pretty) rest
+      ++ [closing]
+
+instance Pretty GdCmd where
+  pretty (GdCmd guard body _) =
+    case body of
+      [] -> error "erroneous syntax given to render"
+      -- If contains either single Do or If, make the stmt on the next line
+      [Do {}] -> body'
+      [If {}] -> body'
+      -- If contains only 1 stmt, then keep it on the same line with gaurd
+      [stmt] -> header <+> pretty stmt
+      -- Otherwise, make stmts on the net line to keep consistency
+      _ -> body'
+    where
+      header = pretty guard <+> "->"
+      body' = header <> line <> indent 3 (vsep (map pretty body))
 
 -- | Literals
 instance Pretty Lit where
@@ -40,7 +152,7 @@ instance Pretty Lit where
 
 -- --------------------------------------------------------------------------------
 
--- -- | Expressions
+-- | Expressions
 instance Pretty Expr where
   pretty = prettyPrec NoContext
 
@@ -52,3 +164,17 @@ instance Pretty Pattern where
 
 instance PrettyPrec Pattern where
   prettyPrec = fromRenderPrecLN
+
+-- | Kind
+instance Pretty Var where
+  pretty = fromRenderLN
+
+instance Pretty Hole where
+  pretty = fromRenderLN
+
+instance Pretty Pragma where
+  pretty = fromRenderLN
+
+-- | Type
+instance Pretty Type where
+  pretty = fromRenderLN
