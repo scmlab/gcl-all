@@ -224,15 +224,42 @@ instance CollectHole C.Declaration where
   collectHole (C.VarDecl _ decl) = collectHole decl
 
 instance CollectHole C.DeclType where
-  collectHole (C.DeclType _ prop) = collectHole prop
+  collectHole (C.DeclType base prop) = collectHole base <> collectHole prop
+
+instance CollectHole C.DeclBase where
+  collectHole (C.DeclBase _ _ ty) = collectHole ty
 
 instance CollectHole C.DeclProp where
   collectHole (C.DeclProp _ expr _) = collectHole expr
 
 instance CollectHole C.Definition where
-  collectHole (C.TypeDefn {}) = mempty
-  collectHole (C.ValDefnSig {}) = mempty
+  collectHole (C.TypeDefn _ _ _ _ ctors) = collectHole ctors
+  collectHole (C.ValDefnSig base) = collectHole base
   collectHole (C.ValDefn _ _ _ expr) = collectHole expr
+
+instance CollectHole C.TypeDefnCtor where
+  collectHole (C.TypeDefnCtor _ tys) = collectHole tys
+
+-- | Array bounds are the only expressions inside types.
+instance CollectHole C.Type where
+  collectHole (C.TParen _ ty _) = collectHole ty
+  collectHole (C.TBase {}) = mempty
+  collectHole (C.TArray _ interval _ ty) = collectHole interval <> collectHole ty
+  collectHole (C.TOp {}) = mempty
+  collectHole (C.TData {}) = mempty
+  collectHole (C.TApp a b) = collectHole a <> collectHole b
+  collectHole (C.TMetaVar {}) = mempty
+
+instance CollectHole C.Interval where
+  collectHole (C.Interval opening _ closing) = collectHole opening <> collectHole closing
+
+instance CollectHole C.EndpointOpen where
+  collectHole (C.IncludingOpening _ expr) = collectHole expr
+  collectHole (C.ExcludingOpening _ expr) = collectHole expr
+
+instance CollectHole C.EndpointClose where
+  collectHole (C.IncludingClosing expr _) = collectHole expr
+  collectHole (C.ExcludingClosing expr _) = collectHole expr
 
 instance CollectHole C.Stmt where
   collectHole (C.Skip {}) = mempty

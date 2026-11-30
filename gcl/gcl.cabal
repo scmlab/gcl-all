@@ -201,6 +201,7 @@ test-suite gcl-test
   main-is: Test.hs
   other-modules:
       Test.Config
+      Test.Dig
       Test.Move
       Test.OrigCoord
       Test.Parser

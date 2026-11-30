@@ -1,5 +1,6 @@
 import System.IO (hSetEncoding, stderr, stdin, stdout, utf8)
 import qualified Test.Config as Config
+import qualified Test.Dig as Dig
 import qualified Test.Move as Move
 import qualified Test.OrigCoord as OrigCoord
 import qualified Test.Parser as Parser
@@ -33,6 +34,7 @@ tests =
   testGroup
     "Tests"
     [ Config.tests,
+      Dig.tests,
       Move.tests,
       OrigCoord.tests,
       Parser.tests,
