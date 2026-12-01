@@ -322,6 +322,23 @@ tests =
         case result of
           Left (VarNotInScope name _) -> name @?= "M"
           other -> assertFailure ("expected VarNotInScope, got " ++ show other),
+      -- var A : array [0 .. N) of Int   -- 接受
+      -- con N : Int
+      --
+      -- @SCM: "我比較偏好宣告不用順序的語言…"
+      -- 所有 con／var 宣告同時進入同一個 scope，不依宣告先後順序，
+      -- 因此 array interval 可以引用寫在後面的宣告。
+      testCase "array intervals can refer to later declarations" $ do
+        _ <- convert (Text.unlines ["var A : array [0 .. N) of Int", "con N : Int"])
+        pure (),
+      -- var A : array [0 .. A[0]) of Int   -- 接受
+      --
+      -- 承上，因為所有 con／var 宣告同時進入同一個 scope，而 ToAbstractLN
+      -- 只做 scope check、不檢查宣告間的相依或自我引用，所以 A 在自己的
+      -- array interval 裡也算在 scope 內。
+      testCase "array intervals can refer to the declared array itself" $ do
+        _ <- convert (Text.unlines ["var A : array [0 .. A[0]) of Int"])
+        pure (),
       -- con N : Int
       -- var A : array [0 .. {! !}] of Int                          -- 接受
       -- var B : array [{! !} .. N + {! !}) of Int                  -- 接受
