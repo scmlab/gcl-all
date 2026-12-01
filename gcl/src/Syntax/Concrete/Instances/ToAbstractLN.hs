@@ -186,20 +186,26 @@ instance ToAbstract Program A.Program where
 
      withDefinedTypes (map (nameToText . fst) ts) (do
 
-       -- collect data constructors
-       constrs <- collectAllConstrs tdefs
-       let cntrNames = map fst constrs
-
        -- collect declarations
        let (consts, vars, ps) = processDecls decls
        let (constNames, varNames) = (map fst consts, map fst vars)
        let (glob, assertions) =
               pickGlobalsC (map nameToText constNames) ps
+       let localVars = map nameToText (reverse (constNames ++ varNames))
+
+       let cntrNames = [c | (_, _, ctors) <- tdefs, TypeDefnCtor c _ <- ctors]
+       let pureVars = map nameToText (cntrNames ++ valNames)
+
+       -- collect data constructors
+       -- Array interval endpoints in constructor fields are in the functional
+       -- fragment, so they see the same names as value definitions.
+       constrs <-
+         withDefinedVals pureVars $
+           withLocalVars localVars $
+             inPureFragment (collectAllConstrs tdefs)
 
        noDuplicates (cntrNames ++ valNames ++ constNames ++ varNames)
 
-       let pureVars = map nameToText (cntrNames ++ valNames)
-       let localVars = map nameToText (reverse (constNames ++ varNames))
        withDefinedVals pureVars $
         withLocalVars localVars (do
 
@@ -479,7 +485,10 @@ toAbstractSignature signature =
 instance ToAbstract Type A.Type where
   toAbstract t = case t of
     (TBase a) -> A.TLit <$> toAbstract a <*> pure (maybeRangeOf t)
-    (TArray _ _a _ b) ->
+    (TArray _ interval _ b) -> do
+      -- AbstractLN types carry no array intervals, so the converted endpoints
+      -- are not kept in the type. Converting them still scope-checks their names.
+      mapM_ toAbstract (intervalEndpoints interval)
       maybeSetRangeOf t <$> (A.array <$> toAbstract b)
     (TOp op) -> A.TLit <$> toAbstract op <*> pure (maybeRangeOf t)
     (TData n _) -> do lookupTypeOrRaise (nameToText n) (maybeRangeOf t)
@@ -492,6 +501,15 @@ instance ToAbstract Type A.Type where
     (TMetaVar n _) ->
       maybeSetRangeOf t . A.tvar <$> lookupTypeVarOrRaise (nameToText n) (maybeRangeOf t)
     (TParen _ a _) -> toAbstract a
+
+-- | The lower and upper endpoint expressions of an array interval.
+intervalEndpoints :: Interval -> [Expr]
+intervalEndpoints (Interval opening _ closing) = [lower opening, upper closing]
+  where
+    lower (IncludingOpening _ e) = e
+    lower (ExcludingOpening _ e) = e
+    upper (IncludingClosing e _) = e
+    upper (ExcludingClosing e _) = e
 
 instance ToAbstract TBase A.TBuiltIn where
   toAbstract (TInt _) = return A.TInt
