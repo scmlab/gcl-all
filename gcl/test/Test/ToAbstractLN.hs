@@ -308,7 +308,89 @@ tests =
         result <- runConvert (Text.unlines ["{:", "  data P a = C b", ":}"])
         case result of
           Left (TypeNotInScope name _) -> name @?= "b"
-          other -> assertFailure ("expected TypeNotInScope, got " ++ show other)
+          other -> assertFailure ("expected TypeNotInScope, got " ++ show other),
+      -- con N : Int
+      -- var A : array [0 .. N) of Int   -- 接受
+      -- var A : array [0 .. M) of Int   -- 拒絕
+      --
+      -- AbstractLN 的 array 型別不保留 interval，但 interval 端點裡的名字仍要做 scope check。
+      -- N 已宣告，可以使用；M 未定義，應報 VarNotInScope "M"。
+      testCase "array intervals in declarations are scope-checked" $ do
+        let decls = ["con N : Int"]
+        _ <- convert (Text.unlines (decls ++ ["var A : array [0 .. N) of Int"]))
+        result <- runConvert (Text.unlines (decls ++ ["var A : array [0 .. M) of Int"]))
+        case result of
+          Left (VarNotInScope name _) -> name @?= "M"
+          other -> assertFailure ("expected VarNotInScope, got " ++ show other),
+      -- var A : array [0 .. N) of Int   -- 接受
+      -- con N : Int
+      --
+      -- @SCM: "我比較偏好宣告不用順序的語言…"
+      -- 所有 con／var 宣告同時進入同一個 scope，不依宣告先後順序，
+      -- 因此 array interval 可以引用寫在後面的宣告。
+      testCase "array intervals can refer to later declarations" $ do
+        _ <- convert (Text.unlines ["var A : array [0 .. N) of Int", "con N : Int"])
+        pure (),
+      -- var A : array [0 .. A[0]) of Int   -- 接受
+      --
+      -- 承上，因為所有 con／var 宣告同時進入同一個 scope，而 ToAbstractLN
+      -- 只做 scope check、不檢查宣告間的相依或自我引用，所以 A 在自己的
+      -- array interval 裡也算在 scope 內。
+      testCase "array intervals can refer to the declared array itself" $ do
+        _ <- convert (Text.unlines ["var A : array [0 .. A[0]) of Int"])
+        pure (),
+      -- con N : Int
+      -- var A : array [0 .. {! !}] of Int                          -- 接受
+      -- var B : array [{! !} .. N + {! !}) of Int                  -- 接受
+      -- var C : array [0 .. ({! !})] of Int                        -- 接受
+      -- var D : array [0 .. (case N of x -> x + {! !})) of Int     -- 接受
+      -- var E : array [0 .. ⟨ + i : 0 <= i < N : i ⟩) of Int       -- 接受
+      -- var A : array [0 .. {! !} + M] of Int                      -- 拒絕
+      --
+      -- Interval 裡的 ? 會在載入時先被 dig 成 {! !}，所以這裡直接寫 {! !}。
+      -- 遇到 hole 時仍要檢查同一個 expression 裡的其他名字，{! !} + M 應報 VarNotInScope "M"。
+      -- case 的 binder x 和量詞的 binder i 都要能在各自的 body／range 裡解析。
+      testCase "array intervals allow holes and still check names" $ do
+        let decls = ["con N : Int"]
+        _ <-
+          convert $
+            Text.unlines
+              ( decls
+                  ++ [ "var A : array [0 .. {! !}] of Int",
+                       "var B : array [{! !} .. N + {! !}) of Int",
+                       "var C : array [0 .. ({! !})] of Int",
+                       "var D : array [0 .. (case N of x -> x + {! !})) of Int",
+                       "var E : array [0 .. ⟨ + i : 0 <= i < N : i ⟩) of Int"
+                     ]
+              )
+        result <- runConvert (Text.unlines (decls ++ ["var A : array [0 .. {! !} + M] of Int"]))
+        case result of
+          Left (VarNotInScope name _) -> name @?= "M"
+          other -> assertFailure ("expected VarNotInScope, got " ++ show other),
+      -- con N : Int
+      -- {:
+      --   data P = C (array [0 .. N) of Int)   -- 接受
+      --   data P = C (array [0 .. M) of Int)   -- 拒絕
+      -- :}
+      --
+      -- Constructor field 的 array interval 也看得到 con／var 宣告。
+      -- N 可以使用；M 未定義，應報 VarNotInScope "M"。
+      testCase "array intervals in constructor fields see con and var declarations" $ do
+        let withField field = Text.unlines ["con N : Int", "{:", "  data P = C (" <> field <> ")", ":}"]
+        _ <- convert (withField "array [0 .. N) of Int")
+        result <- runConvert (withField "array [0 .. M) of Int")
+        case result of
+          Left (VarNotInScope name _) -> name @?= "M"
+          other -> assertFailure ("expected VarNotInScope, got " ++ show other),
+      -- {:
+      --   k = 10
+      --   data P = C (array [0 .. k) of Int)   -- 接受
+      -- :}
+      --
+      -- Constructor field 在 {: :} 裡，和 value signature 一樣看得到 {: :} 的定義。
+      testCase "array intervals in constructor fields see {: :} definitions" $ do
+        _ <- convert (Text.unlines ["{:", "  k = 10", "  data P = C (array [0 .. k) of Int)", ":}"])
+        pure ()
     ]
 
 convert :: Text -> IO A.Program
