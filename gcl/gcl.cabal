@@ -58,7 +58,6 @@ library
       Pretty.Typed
       Pretty.Util
       Pretty.Variadic
-      PrettyFile
       Render
       Render.Class
       Render.Element

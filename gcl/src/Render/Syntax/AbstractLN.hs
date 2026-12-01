@@ -2,6 +2,8 @@
 
 module Render.Syntax.AbstractLN where
 
+import qualified Data.Set as Set
+import GCL.Common (Free (freeVarsT))
 import Render.Element
 import Render.Syntax.Common.BuiltInOp ()
 import Render.Types
@@ -50,13 +52,23 @@ instance Render Expr where
   renderPrec ctx (App f e _) =
     -- should only be normal applications
     parensIf ctx Nothing $ renderPrec HOLEApp f <+> renderPrec AppHOLE e
-  renderPrec ctx expr@(Lam {}) = case ctx of
-    NoContext -> body
-    _ -> parensE body
+  renderPrec ctx (Lam name expr range) =
+    case ctx of
+      NoContext -> body
+      _ -> parensE body
     where
-      (p, q) = openLam [] expr
-      body = "λ" <+> render p <+> "→" <+> render q
+      -- ChAoS(Pretty): Rename to arg(X) to prevent weird rendering,
+      -- this is caused by either having wildcard parameter or Case
+      -- expression which desugars from function pattern.
+      preferredName
+        | name == "_" || name == "" = "arg"
+        | otherwise = name
+      avoid = Set.toList (freeVarsT expr)
+      (binder, opened) = openLam avoid (Lam preferredName expr range)
+      body = "λ" <+> render binder <+> "→" <+> render opened
   renderPrec _ expr@(Quant {}) =
+    -- ChAoS(Render): horzE might wraps and breaks Quant expression into separated lines,
+    -- should we avoid this?
     "⟨"
       <+> renderQOp op
       <+> horzE (map render xs)
@@ -72,6 +84,7 @@ instance Render Expr where
         Lit op' _ -> op'
         _ -> error "Not a supported quantifier operator"
 
+      -- ChAoS(Render): Incorrect symbol for Mul?
       renderQOp (Op Conj) = "∀"
       renderQOp (Op Disj) = "∃"
       renderQOp (Op Add) = "Σ"
@@ -92,10 +105,22 @@ instance Render Expr where
          in "  " <> (render pat' <+> "->" <+> render rhs)
   renderPrec _ (EHole hole) = render hole
 
--- ChAoS(Render): This doesn't reflect correct grouping.
 instance Render Chain where
   render (Pure expr _) = render expr
-  render (More ch op expr _) = render ch <+> render op <+> render expr
+  render (More chain op right _) =
+    renderedLeft <+> render op <+> renderOperand (OpHOLE op) right
+    where
+      renderedLeft = case chain of
+        -- The first operand needs the current operator's precedence.
+        Pure left _ -> renderOperand (HOLEOp op) left
+        -- A More on the left extends the same flat chain, as in a < b <= c.
+        More {} -> render chain
+
+      -- A chain with no operators is transparent to precedence.
+      renderOperand ctx (Chain (Pure expr _)) = renderOperand ctx expr
+      -- Preserve a nested chain as a separate operand, as in a = (b = c).
+      renderOperand _ expr@(Chain (More {})) = parensE (render expr)
+      renderOperand ctx expr = renderPrec ctx expr
 
 instance Render Hole where
   render (Hole text num _) = "{!" <> textE text <> "!}" <> subscriptNumber num
@@ -140,7 +165,7 @@ instance Render Pragma where
 -- ChAoS(Render): BName should be processed with Scope into FName before rendering.
 instance Render Var where
   render (FName name) = render name
-  render (BName _) = error "Unconverted bound name"
+  render (BName _) = error "Unconverted bound variable"
 
 instance Render TBuiltIn where
   render TInt = "Int"

@@ -32,7 +32,7 @@ instance Render Op where
   render Hash = render (show TokHash)
   render Pr = render (show TokComma)
   render ArrUpd = "↣"
-  render ArrIdx = "@" -- ChAoS(Render): Is this acceptable?
+  render ArrIdx = "@"
   render PointsTo = render (show TokPointsTo)
   render SConj = render (show TokSConj)
   render SImp = render (show TokLolipop)

@@ -12,6 +12,7 @@ import qualified Render.Types as LN
 import Syntax.AbstractLN
 import Syntax.AbstractLN.Scope (openProgram)
 import Syntax.Common.Types (Name)
+import Syntax.Parser.Lexer (Tok (TokDispose))
 
 fromRenderLN :: (LN.Render a) => a -> Doc ann
 fromRenderLN x = pretty (LN.render x)
@@ -46,6 +47,8 @@ instance Pretty Program where
               vals''
             ],
         ":}",
+        -- ChAoS(Pretty): Do we render props as individual expressions? Or
+        -- renders them after pseudo vars like original do?
         "-- Properties",
         props'',
         "-- Program",
@@ -118,9 +121,12 @@ instance Pretty Stmt where
       <+> "new ("
       <+> hsep (punctuate ", " (map pretty es))
       <+> ")"
-  pretty (HLookup x e _) = pretty x <+> ":=" <+> pretty e <> "*"
-  pretty (HMutate e1 e2 _) = pretty e1 <> "*" <+> ":=" <+> pretty e2
-  pretty (Dispose e _) = "free" <+> pretty e
+  -- ChAoS(Pretty): Are these syntax supposed to be pseudo or reflect exact syntax
+  -- parsed by parser? Previously "*" in HLookup and HMutate are postfix, and dispose
+  -- uses "free" instead of "dispose"
+  pretty (HLookup x e _) = pretty x <+> ":=" <+> "*" <> pretty e
+  pretty (HMutate e1 e2 _) = "*" <> pretty e1 <+> ":=" <+> pretty e2
+  pretty (Dispose e _) = pretty (show TokDispose) <+> pretty e
 
 -- Inlines first GdCmd to opening, and renders remains GdCmds as individual guards on different lines.
 prettyGuarded :: Doc ann -> Doc ann -> [GdCmd] -> Doc ann
