@@ -240,7 +240,7 @@ instance CollectHole C.Definition where
 instance CollectHole C.TypeDefnCtor where
   collectHole (C.TypeDefnCtor _ tys) = collectHole tys
 
--- | Array bounds are the only expressions inside types.
+-- | The endpoints of array intervals are the only expressions inside types.
 instance CollectHole C.Type where
   collectHole (C.TParen _ ty _) = collectHole ty
   collectHole (C.TBase {}) = mempty

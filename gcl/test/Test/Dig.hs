@@ -15,23 +15,23 @@ tests :: TestTree
 tests =
   testGroup
     "Hole digging"
-    [ testCase "? in a declaration's array bound" $
+    [ testCase "? in a declaration's array interval" $
         digs
           ["con N : Int", "var A : array [0 .. N + ?) of Int", "{ True }"]
           ["con N : Int", "var A : array [0 .. N + {! !}) of Int", "{ True }"],
-      testCase "? in both bounds of nested arrays and in a declaration prop" $
+      testCase "? in the lower and upper endpoints of nested array intervals and in a declaration prop" $
         digs
           ["var A : array (? .. 3] of array [0 .. ?) of Int { A[0][0] > ? }", "{ True }"]
           ["var A : array ({! !} .. 3] of array [0 .. {! !}) of Int { A[0][0] > {! !} }", "{ True }"],
-      testCase "? in an array bound in a value signature" $
+      testCase "? in an array interval in a value signature" $
         digs
           ["{:", "  g : array [0 .. ?) of Int", "  g i = i", ":}", "{ True }"]
           ["{:", "  g : array [0 .. {! !}) of Int", "  g i = i", ":}", "{ True }"],
-      testCase "? in an array bound in a constructor field" $
+      testCase "? in an array interval in a constructor field" $
         digs
           ["{:", "  data P = C (array [0 .. ?) of Int)", ":}", "{ True }"]
           ["{:", "  data P = C (array [0 .. {! !}) of Int)", ":}", "{ True }"],
-      testCase "? in an array bound inside a function type" $ do
+      testCase "? in an array interval inside a function type" $ do
         -- The type checker rejects arrays inside function types, so only
         -- check that loading finishes without hitting the 'HoleQM' error.
         _ <-
