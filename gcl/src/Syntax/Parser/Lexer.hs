@@ -142,6 +142,7 @@ data Tok
   | TokPragmaClose -- "#-}"
   | TokProofSep -- proof block separator "---"
   | TokBackslash
+  | TokProof Text Text
   deriving (Eq, Ord)
 
 instance Show Tok where
@@ -240,6 +241,7 @@ instance Show Tok where
     TokPragmaClose -> "#-}"
     TokProofSep -> "---"
     TokBackslash -> "\\"
+    TokProof proof proofText -> "proof " <> Text.unpack proof <> ": " <> Text.unpack proofText
 
 --------------------------------------------------------------------------------
 
@@ -470,19 +472,18 @@ isNewline _ = False
 isNameChar :: Char -> Bool
 isNameChar c = isAlphaNum c || c == '_' || c == '\''
 
--- proofAnchorRE :: RE Char String
--- proofAnchorRE =
---   -- string "#" *> ((:) <$> psym isAlphaNum <*> many (psym isAlphaNum))
---   string "#" *> some (psym isAlphaNum)
-
--- makeProofTok :: (String, String) -> String -> String -> Tok
--- makeProofTok (preSpaces, anchor) postSpaces contents =
---   TokProof anchor contents ("{-" <> preSpaces <> "#" <> anchor <> postSpaces <> contents <> "-}")
-
 lexer :: Lexer Tok
 lexer =
   mconcat
     [ -- tokens to be sent to the parser
+      token $ -- XXX: why all the brackets?
+        longestShortest ((,) <$> (string "{-#" *> many (psym isSpace)) *> many anySym <* string "---") $
+          \proof ->
+            TokProof ((Text.strip . Text.pack) proof)
+              . (Text.strip . Text.pack)
+              <$> ( many (psym isSpace)
+                      *> (many anySym <* string "#-}")
+                  ),
       token (longest tokRE),
       -- Handling {- #anchor ... -} and {- ... -}
       -- token $

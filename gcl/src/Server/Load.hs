@@ -105,12 +105,13 @@ loadAndDig filePath source = do
 
 -- | Pipeline from concrete AST: abstract → elaborate → sweep.
 loadConcrete :: C.Program -> Either Error FileState
-loadConcrete concrete = do
+loadConcrete concrete@(C.Program _ _ _ _ proofs') = do
   abstract@(A.Program _ _ _ _ pragmas _) <- first ParseError $ C.runAbstractTransform concrete
   abstract' <- first TypeError $ evalDependencyResolution abstract
   (elaborated@(T.Program _ _ globalProps _ _), state) <- first TypeError $ runToTyped abstract' mempty
   (pos, specs, holes, warnings, _redexes, idCount) <- first StructError $ WP.sweep elaborated
-  let proofs = getProofs pragmas
+  -- let proofs = getProofs pragmas
+  let proofs = map (\(C.ProofLit proof _ _) -> proof) proofs'
   let pos' = map (\po -> po {poProofExists = poStrippedPred po `elem` proofs}) pos
   return
     FileState
@@ -128,6 +129,7 @@ loadConcrete concrete = do
         fsGlobalProps = globalProps
       }
   where
+    getProofs :: [A.Pragma] -> [Text]
     getProofs = foldr (\(A.Proof p _) acc -> p : acc) []
 
 -- | Parse source, and if holes are found, dig them and re-parse.
@@ -214,7 +216,7 @@ instance (CollectHole a) => CollectHole (SepBy s a) where
   collectHole (Delim c _ cs) = collectHole c <> collectHole cs
 
 instance CollectHole C.Program where
-  collectHole (C.Program defns decls stmts _blocks) = collectHole defns <> collectHole decls <> collectHole stmts
+  collectHole (C.Program defns decls stmts _pragmas _proofs) = collectHole defns <> collectHole decls <> collectHole stmts
 
 instance CollectHole C.DefinitionBlock where
   collectHole (C.DefinitionBlock _ defs _) = collectHole defs

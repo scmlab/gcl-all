@@ -164,8 +164,8 @@ instance Pretty Program where
   pretty = toDoc . prettyWithRange
 
 instance PrettyWithRange Program where
-  prettyWithRange (Program defns decls stmts blocks) =
-    prettyWithRange defns <> prettyWithRange decls <> prettyWithRange stmts <> prettyWithRange blocks
+  prettyWithRange (Program defns decls stmts pragmas proofs) =
+    prettyWithRange defns <> prettyWithRange decls <> prettyWithRange stmts <> prettyWithRange pragmas <> prettyWithRange proofs
 
 --------------------------------------------------------------------------------
 
@@ -539,3 +539,6 @@ instance PrettyWithRange Pragma where
 
 instance PrettyWithRange PragmaContent where
   prettyWithRange (Proof p s t) = (prettyWithRange . map (fmap show)) p <> prettyWithRange s <> (prettyWithRange . map (fmap show)) t
+
+instance PrettyWithRange ProofLit where
+  prettyWithRange (ProofLit p pt r) = fromDoc (Just r) (pretty p <> pretty pt)

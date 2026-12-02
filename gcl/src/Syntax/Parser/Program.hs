@@ -3,17 +3,10 @@
 
 module Syntax.Parser.Program where
 
+import Data.List (foldl')
 import GCL.Range (R (..))
 import Syntax.Common.Types (Name)
-import Syntax.Concrete.Types
-  ( DeclType (..),
-    Declaration (..),
-    DefinitionBlock,
-    Pragma (..),
-    PragmaContent (..),
-    Program (..),
-    Stmt,
-  )
+import qualified Syntax.Concrete.Types as C
 import Syntax.Parser.Basics
 import Syntax.Parser.Definition
 import Syntax.Parser.Lexer (Tok (..))
@@ -42,12 +35,13 @@ import Prelude hiding
 --------------------------------------------------------------------------------
 
 data Construct
-  = Definition DefinitionBlock
-  | Declaration Declaration
-  | Statement Stmt
-  | BComment Pragma
+  = Definition C.DefinitionBlock
+  | Declaration C.Declaration
+  | Statement C.Stmt
+  | Pragma C.Pragma
+  | Proof C.ProofLit
 
-program :: Parser Program
+program :: Parser C.Program
 program = do
   mixed <-
     sepByAlignmentOrSemi
@@ -55,50 +49,52 @@ program = do
           [ Declaration <$> declaration <?> "declaration",
             Definition <$> definitionBlock <?> "definition block",
             Statement <$> statement program,
-            BComment <$> blockComment <?> "block comment"
+            Pragma <$> blockComment <?> "block comment",
+            Proof <$> proofLit <?> "proof literal"
           ]
       )
 
-  let (defns, decls, stmts, blocks) =
-        foldr
-          ( \c (defns', decls', stmts', blocks') ->
+  let (defns, decls, stmts, pragmas, proofs) =
+        foldl'
+          ( \(defns', decls', stmts', pragmas', proofs') c ->
               case c of
-                Definition defn -> (defn : defns', decls', stmts', blocks')
-                Declaration decl -> (defns', decl : decls', stmts', blocks')
-                Statement stmt -> (defns', decls', stmt : stmts', blocks')
-                BComment block -> (defns', decls', stmts', block : blocks')
+                Definition defn -> (defn : defns', decls', stmts', pragmas', proofs')
+                Declaration decl -> (defns', decl : decls', stmts', pragmas', proofs')
+                Statement stmt -> (defns', decls', stmt : stmts', pragmas', proofs')
+                Pragma pragma -> (defns', decls', stmts', pragma : pragmas', proofs')
+                Proof proof -> (defns', decls', stmts', pragmas', proof : proofs')
           )
-          ([], [], [], [])
-          mixed
+          ([], [], [], [], [])
+          (reverse mixed)
 
-  return $ Program defns decls stmts blocks
+  return $ C.Program defns decls stmts pragmas proofs
 
 --------------------------------------------------------------------------------
 -- Declaration
 --------------------------------------------------------------------------------
 
-declaration :: Parser Declaration
+declaration :: Parser C.Declaration
 declaration = choice [constDecl, varDecl] <?> "declaration"
 
-constDecl :: Parser Declaration
-constDecl = ConstDecl <$> tokenConst <*> declType identifier
+constDecl :: Parser C.Declaration
+constDecl = C.ConstDecl <$> tokenConst <*> declType identifier
 
-varDecl :: Parser Declaration
-varDecl = VarDecl <$> tokenVar <*> declType identifier
+varDecl :: Parser C.Declaration
+varDecl = C.VarDecl <$> tokenVar <*> declType identifier
 
 -- `n : type` | `n : type { expr }`
-declType :: Parser Name -> Parser DeclType
-declType name = DeclType <$> declBase name <*> optional declProp
+declType :: Parser Name -> Parser C.DeclType
+declType name = C.DeclType <$> declBase name <*> optional declProp
 
-blockComment :: Parser Pragma
+blockComment :: Parser C.Pragma
 blockComment =
-  Pragma
+  C.Pragma
     <$> tokenPragmaOpen
     <*> try proofBlock
     <*> tokenPragmaClose
 
-proofBlock :: Parser PragmaContent
-proofBlock = Proof <$> proof <*> tokenProofSep <*> proofText
+proofBlock :: Parser C.PragmaContent
+proofBlock = C.Proof <$> proof <*> tokenProofSep <*> proofText
   where
     proof = takeWhileP (Just "proof") notTokProofSep
 
@@ -110,3 +106,11 @@ proofBlock = Proof <$> proof <*> tokenProofSep <*> proofText
 notTokPragmaClose :: R Tok -> Bool
 notTokPragmaClose (R _ TokPragmaClose) = False
 notTokPragmaClose _ = True
+
+proofLit :: Parser C.ProofLit
+proofLit = do
+  ((proof, proofText), range) <- getRange $ extract tokProof
+  return $ C.ProofLit proof proofText range
+  where
+    tokProof (TokProof proof proofText) = Just (proof, proofText)
+    tokProof _ = Nothing
