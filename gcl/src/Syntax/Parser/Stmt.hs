@@ -87,7 +87,7 @@ loopInvariant = do
 
 assignment :: Parser Stmt
 assignment =
-  Assign <$> sepByComma (choice [Left <$> lower, Right <$> hole]) <*> tokenAssign <*> sepByComma expression
+  Assign <$> sepByComma (choice [Left <$> identifier, Right <$> hole]) <*> tokenAssign <*> sepByComma expression
 
 arrayAssignment :: Parser Stmt
 arrayAssignment =
@@ -146,7 +146,7 @@ spec =
 alloc :: Parser Stmt
 alloc =
   Alloc
-    <$> lower
+    <$> identifier
     <*> tokenAssign
     <*> tokenNew
     <*> tokenParenOpen
@@ -154,7 +154,7 @@ alloc =
     <*> tokenParenClose
 
 lookup :: Parser Stmt
-lookup = HLookup <$> lower <*> tokenAssign <*> tokenStar <*> expression
+lookup = HLookup <$> identifier <*> tokenAssign <*> tokenStar <*> expression
 
 mutate :: Parser Stmt
 mutate = HMutate <$> tokenStar <*> expression <*> tokenAssign <*> expression

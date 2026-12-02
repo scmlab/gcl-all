@@ -424,7 +424,36 @@ tests =
         result <- runConvert (Text.unlines (decls ++ ["x, a := 1, 2"]))
         case result of
           Left (AssignToConst _ range) -> range @?= Just (mkRange (mkPos 3 4) (mkPos 3 5))
-          other -> assertFailure ("expected AssignToConst, got " ++ show other)
+          other -> assertFailure ("expected AssignToConst, got " ++ show other),
+      -- var X, P : Int
+      -- con N : Int
+      -- X := 1         -- 接受
+      -- P := new (1)   -- 接受
+      -- X := *P        -- 接受
+      -- N := 1         -- 拒絕
+      --
+      -- @SCM: "最早的設計中 con 是大寫，var 是小寫。後來我覺得不想要依賴這個限制。"
+      -- 大小寫和 con／var 無關，所以大寫的 var 可以被 assign，
+      -- 大寫的 con 要報 AssignToConst，而不是 parse error。
+      testCase "uppercase names can be assigned unless they are cons" $ do
+        let decls = ["var X, P : Int", "con N : Int"]
+        _ <- convert (Text.unlines (decls ++ ["X := 1", "P := new (1)", "X := *P"]))
+        result <- runConvert (Text.unlines (decls ++ ["N := 1"]))
+        case result of
+          Left (AssignToConst name _) -> name @?= "N"
+          other -> assertFailure ("expected AssignToConst, got " ++ show other),
+      -- {:
+      --   data P = C
+      -- :}
+      -- C := 1   -- 拒絕
+      --
+      -- := 左邊可以是大寫之後，data constructor 也能寫在左邊，
+      -- 但 constructor 不是 con／var，不能被 assign。
+      testCase "data constructors cannot be assigned" $ do
+        result <- runConvert (Text.unlines ["{:", "  data P = C", ":}", "C := 1"])
+        case result of
+          Left (SpecOnlyIdentifier name _) -> name @?= "C"
+          other -> assertFailure ("expected SpecOnlyIdentifier, got " ++ show other)
     ]
 
 convert :: Text -> IO A.Program
