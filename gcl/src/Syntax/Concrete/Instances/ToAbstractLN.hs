@@ -13,6 +13,7 @@ import Control.Monad.Except (Except, throwError)
 import Control.Monad.Reader (ReaderT (..), local, reader)
 import Control.Monad.State
 import Data.Bitraversable (Bitraversable (bitraverse))
+import Data.Either (lefts)
 import Data.Foldable (Foldable (foldMap'))
 import Data.List (nub, partition)
 import Data.Text (Text)
@@ -81,6 +82,7 @@ data ScopeError =
       | DuplicatedIdentifiers Text [Maybe Range]
       | ClauseArityMismatch Text [Maybe Range]
       | ParAssignmentMismatch (Maybe Range)
+      | AssignToConst Text (Maybe Range)
     deriving Show
 
 --------------------------------------------------------------------------------
@@ -217,6 +219,7 @@ instance ToAbstract Program A.Program where
 
          assertionsA <- inPureFragment (toAbstract assertions)
          stmtsA <- toAbstract stmts
+         noAssignToConst (map nameToText constNames) stmts
 
          pragmasA <- toAbstract pragmas
 
@@ -449,6 +452,40 @@ instance ToAbstract Stmt A.Stmt where
        return (Left v, e')
     asgn (Right h, e) =
        (,) <$> (Right <$> toAbstract h) <*> toAbstract e
+
+-- | Reject statements that assign to a @con@.
+-- Statements bind no names, so an assigned name that is a @con@ refers to
+-- that @con@.
+noAssignToConst :: [Text] -> [Stmt] -> AbsM ()
+noAssignToConst consts = mapM_ check . concatMap assignedNames
+  where
+    check :: Name -> AbsM ()
+    check (Name x l)
+      | x `elem` consts = throwError (AssignToConst x l)
+      | otherwise = return ()
+
+-- | The names that statements assign to, including those inside guarded
+-- commands. Array element assignments are not included.
+assignedNames :: Stmt -> [Name]
+assignedNames stmt = case stmt of
+  Assign xs _ _ -> lefts (sepToList xs)
+  Alloc p _ _ _ _ _ -> [p]
+  HLookup x _ _ _ -> [x]
+  Do _ gds _ -> concatMap inGdCmd (sepToList gds)
+  If _ gds _ -> concatMap inGdCmd (sepToList gds)
+  Skip _ -> []
+  Abort _ -> []
+  AAssign {} -> []
+  Assert {} -> []
+  LoopInvariant {} -> []
+  SpecQM _ -> []
+  Spec {} -> []
+  HMutate {} -> []
+  Dispose {} -> []
+  -- A block has its own declarations, which may shadow a con.
+  Block {} -> []
+  where
+    inGdCmd (GdCmd _ _ body) = concatMap assignedNames body
 
 instance ToAbstract GdCmd A.GdCmd where
   toAbstract (GdCmd a _ b) =

@@ -390,7 +390,41 @@ tests =
       -- Constructor field 在 {: :} 裡，和 value signature 一樣看得到 {: :} 的定義。
       testCase "array intervals in constructor fields see {: :} definitions" $ do
         _ <- convert (Text.unlines ["{:", "  k = 10", "  data P = C (array [0 .. k) of Int)", ":}"])
-        pure ()
+        pure (),
+      -- con a : Int
+      -- var x : Int
+      -- x := a                       -- 接受
+      -- a := 1                       -- 拒絕
+      -- x, a := 1, 2                 -- 拒絕
+      -- a := new (1)                 -- 拒絕
+      -- a := *x                      -- 拒絕
+      -- if True -> a := 1 fi         -- 拒絕
+      -- do True -> a := 1 od         -- 拒絕
+      --
+      -- con 不能被 assign，alloc 和 lookup 也算 assign。
+      -- guarded command 裡的 statement 也要檢查。
+      -- Error 的 range 指向被 assign 的名字。
+      testCase "statements cannot assign to a con" $ do
+        let decls = ["con a : Int", "var x : Int"]
+        _ <- convert (Text.unlines (decls ++ ["x := a"]))
+        let rejects stmt = do
+              result <- runConvert (Text.unlines (decls ++ [stmt]))
+              case result of
+                Left (AssignToConst name _) -> name @?= "a"
+                other -> assertFailure (Text.unpack stmt ++ ": expected AssignToConst, got " ++ show other)
+        mapM_
+          rejects
+          [ "a := 1",
+            "x, a := 1, 2",
+            "a := new (1)",
+            "a := *x",
+            "if True -> a := 1 fi",
+            "do True -> a := 1 od"
+          ]
+        result <- runConvert (Text.unlines (decls ++ ["x, a := 1, 2"]))
+        case result of
+          Left (AssignToConst _ range) -> range @?= Just (mkRange (mkPos 3 4) (mkPos 3 5))
+          other -> assertFailure ("expected AssignToConst, got " ++ show other)
     ]
 
 convert :: Text -> IO A.Program
