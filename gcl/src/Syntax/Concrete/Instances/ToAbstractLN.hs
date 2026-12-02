@@ -465,21 +465,23 @@ noAssignToConst consts = mapM_ check . concatMap assignedNames
       | otherwise = return ()
 
 -- | The names that statements assign to, including those inside guarded
--- commands. Array element assignments are not included.
+-- commands.
 assignedNames :: Stmt -> [Name]
 assignedNames stmt = case stmt of
   Assign xs _ _ -> lefts (sepToList xs)
+  -- Arrays are values, so @a[i] := e@ means @a := a[i ↦ e]@.
+  AAssign a _ _ _ _ _ -> [a]
   Alloc p _ _ _ _ _ -> [p]
   HLookup x _ _ _ -> [x]
   Do _ gds _ -> concatMap inGdCmd (sepToList gds)
   If _ gds _ -> concatMap inGdCmd (sepToList gds)
   Skip _ -> []
   Abort _ -> []
-  AAssign {} -> []
   Assert {} -> []
   LoopInvariant {} -> []
   SpecQM _ -> []
   Spec {} -> []
+  -- @*e1 := e2@ changes the heap, not a name.
   HMutate {} -> []
   Dispose {} -> []
   -- A block has its own declarations, which may shadow a con.

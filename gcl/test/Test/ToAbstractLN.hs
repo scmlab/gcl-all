@@ -425,6 +425,28 @@ tests =
         case result of
           Left (AssignToConst _ range) -> range @?= Just (mkRange (mkPos 3 4) (mkPos 3 5))
           other -> assertFailure ("expected AssignToConst, got " ++ show other),
+      -- con a : array [0 .. 3) of Int
+      -- var b : array [0 .. 3) of Int
+      -- b[0] := a[0]                 -- 接受
+      -- b := a                       -- 接受
+      -- a[0] := 42                   -- 拒絕
+      -- if True -> a[0] := 42 fi     -- 拒絕
+      --
+      -- Array 是值，a[0] := 42 的意思是 a := a[0 ↦ 42]，等於換掉整個 a，
+      -- 所以 con array 的 element 也不能被 assign。
+      -- Error 的 range 指向 array 的名字。
+      testCase "con array elements cannot be assigned" $ do
+        let decls = ["con a : array [0 .. 3) of Int", "var b : array [0 .. 3) of Int"]
+        _ <- convert (Text.unlines (decls ++ ["b[0] := a[0]", "b := a"]))
+        let rejects stmt column = do
+              result <- runConvert (Text.unlines (decls ++ [stmt]))
+              case result of
+                Left (AssignToConst name range) -> do
+                  name @?= "a"
+                  range @?= Just (mkRange (mkPos 3 column) (mkPos 3 (column + 1)))
+                other -> assertFailure (Text.unpack stmt ++ ": expected AssignToConst, got " ++ show other)
+        rejects "a[0] := 42" 1
+        rejects "if True -> a[0] := 42 fi" 12,
       -- var X, P : Int
       -- con N : Int
       -- X := 1         -- 接受
