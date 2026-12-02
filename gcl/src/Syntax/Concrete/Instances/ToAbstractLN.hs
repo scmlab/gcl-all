@@ -454,8 +454,8 @@ instance ToAbstract Stmt A.Stmt where
        (,) <$> (Right <$> toAbstract h) <*> toAbstract e
 
 -- | Reject statements that assign to a @con@.
--- Statements bind no names, so an assigned name that is a @con@ refers to
--- that @con@.
+-- Statements other than blocks bind no names, so an assigned name that is
+-- a @con@ refers to that @con@.
 noAssignToConst :: [Text] -> [Stmt] -> AbsM ()
 noAssignToConst consts = mapM_ check . concatMap assignedNames
   where
