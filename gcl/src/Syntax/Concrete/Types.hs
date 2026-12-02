@@ -7,6 +7,7 @@
 
 module Syntax.Concrete.Types where
 
+import Data.Text (Text)
 import GCL.Range (MaybeRanged (..), Pos, R, Range, Ranged (..), mkRange)
 import GHC.Base (Symbol)
 import GHC.Generics (Generic)
@@ -52,6 +53,7 @@ data Program
       [Declaration] -- constant and variable declarations
       [Stmt] -- main program
       [Pragma]
+      [ProofLit] -- NOTE: this is tacked on as a temporary band-aid for arbitrary proof text
   deriving (Eq, Show)
 
 --------------------------------------------------------------------------------
@@ -207,6 +209,9 @@ data Hole
   = HoleQM Range
   | Hole (Token "{!") [R Tok] (Token "!}")
   deriving (Eq, Show, Generic)
+
+data ProofLit = ProofLit Text Text Range
+  deriving (Eq, Show)
 
 -- NOTE: make this a part of parsing in case we actually need parser in the future
 data Pragma = Pragma (Token "{-#") PragmaContent (Token "#-}")
