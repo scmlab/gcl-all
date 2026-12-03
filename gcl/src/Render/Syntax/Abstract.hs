@@ -128,7 +128,12 @@ instance Render Pattern where
   render (PattWildcard _) = "_"
   render (PattTuple ps) = "(" <+> punctuateE "," (map render ps) <+> ")"
   render (PattConstructor ctor patterns) =
-    render ctor <+> horzE (map render patterns)
+    render ctor <+> horzE (map renderArgument patterns)
+    where
+      -- Constructor arguments are atomic patterns, so an argument that is
+      -- itself a constructor with arguments needs parentheses.
+      renderArgument argument@(PattConstructor _ (_ : _)) = parensE (render argument)
+      renderArgument argument = render argument
 
 --------------------------------------------------------------------------------
 
