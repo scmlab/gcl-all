@@ -390,7 +390,92 @@ tests =
       -- Constructor field 在 {: :} 裡，和 value signature 一樣看得到 {: :} 的定義。
       testCase "array intervals in constructor fields see {: :} definitions" $ do
         _ <- convert (Text.unlines ["{:", "  k = 10", "  data P = C (array [0 .. k) of Int)", ":}"])
-        pure ()
+        pure (),
+      -- con a : Int
+      -- var x : Int
+      -- x := a                       -- 接受
+      -- a := 1                       -- 拒絕
+      -- x, a := 1, 2                 -- 拒絕
+      -- a := new (1)                 -- 拒絕
+      -- a := *x                      -- 拒絕
+      -- if True -> a := 1 fi         -- 拒絕
+      -- do True -> a := 1 od         -- 拒絕
+      --
+      -- con 不能被 assign，alloc 和 lookup 也算 assign。
+      -- guarded command 裡的 statement 也要檢查。
+      -- Error 的 range 指向被 assign 的名字。
+      testCase "statements cannot assign to a con" $ do
+        let decls = ["con a : Int", "var x : Int"]
+        _ <- convert (Text.unlines (decls ++ ["x := a"]))
+        let rejects stmt = do
+              result <- runConvert (Text.unlines (decls ++ [stmt]))
+              case result of
+                Left (AssignToConst name _) -> name @?= "a"
+                other -> assertFailure (Text.unpack stmt ++ ": expected AssignToConst, got " ++ show other)
+        mapM_
+          rejects
+          [ "a := 1",
+            "x, a := 1, 2",
+            "a := new (1)",
+            "a := *x",
+            "if True -> a := 1 fi",
+            "do True -> a := 1 od"
+          ]
+        result <- runConvert (Text.unlines (decls ++ ["x, a := 1, 2"]))
+        case result of
+          Left (AssignToConst _ range) -> range @?= Just (mkRange (mkPos 3 4) (mkPos 3 5))
+          other -> assertFailure ("expected AssignToConst, got " ++ show other),
+      -- con a : array [0 .. 3) of Int
+      -- var b : array [0 .. 3) of Int
+      -- b[0] := a[0]                 -- 接受
+      -- b := a                       -- 接受
+      -- a[0] := 42                   -- 拒絕
+      -- if True -> a[0] := 42 fi     -- 拒絕
+      --
+      -- Array 是值，a[0] := 42 的意思是 a := a[0 ↦ 42]，等於換掉整個 a，
+      -- 所以 con array 的 element 也不能被 assign。
+      -- Error 的 range 指向 array 的名字。
+      testCase "con array elements cannot be assigned" $ do
+        let decls = ["con a : array [0 .. 3) of Int", "var b : array [0 .. 3) of Int"]
+        _ <- convert (Text.unlines (decls ++ ["b[0] := a[0]", "b := a"]))
+        let rejects stmt column = do
+              result <- runConvert (Text.unlines (decls ++ [stmt]))
+              case result of
+                Left (AssignToConst name range) -> do
+                  name @?= "a"
+                  range @?= Just (mkRange (mkPos 3 column) (mkPos 3 (column + 1)))
+                other -> assertFailure (Text.unpack stmt ++ ": expected AssignToConst, got " ++ show other)
+        rejects "a[0] := 42" 1
+        rejects "if True -> a[0] := 42 fi" 12,
+      -- var X, P : Int
+      -- con N : Int
+      -- X := 1         -- 接受
+      -- P := new (1)   -- 接受
+      -- X := *P        -- 接受
+      -- N := 1         -- 拒絕
+      --
+      -- @SCM: "最早的設計中 con 是大寫，var 是小寫。後來我覺得不想要依賴這個限制。"
+      -- 大小寫和 con／var 無關，所以大寫的 var 可以被 assign，
+      -- 大寫的 con 要報 AssignToConst，而不是 parse error。
+      testCase "uppercase names can be assigned unless they are cons" $ do
+        let decls = ["var X, P : Int", "con N : Int"]
+        _ <- convert (Text.unlines (decls ++ ["X := 1", "P := new (1)", "X := *P"]))
+        result <- runConvert (Text.unlines (decls ++ ["N := 1"]))
+        case result of
+          Left (AssignToConst name _) -> name @?= "N"
+          other -> assertFailure ("expected AssignToConst, got " ++ show other),
+      -- {:
+      --   data P = C
+      -- :}
+      -- C := 1   -- 拒絕
+      --
+      -- := 左邊可以是大寫之後，data constructor 也能寫在左邊，
+      -- 但 constructor 不是 con／var，不能被 assign。
+      testCase "data constructors cannot be assigned" $ do
+        result <- runConvert (Text.unlines ["{:", "  data P = C", ":}", "C := 1"])
+        case result of
+          Left (SpecOnlyIdentifier name _) -> name @?= "C"
+          other -> assertFailure ("expected SpecOnlyIdentifier, got " ++ show other)
     ]
 
 convert :: Text -> IO A.Program
