@@ -65,7 +65,11 @@ expression =
       testCase "15" $ run "a * (- a)",
       testCase "16" $ run "a => ~ b",
       testCase "17" $ run "a > b >= c",
-      testCase "18" $ run "~ (a > b >= c)"
+      testCase "18" $ run "~ (a > b >= c)",
+      testCase "constructor argument with arguments is parenthesized" $
+        run "case t of Node (Node Leaf 0 Leaf) 1 r -> r",
+      testCase "constructor argument without arguments is not parenthesized" $
+        run "case t of Node Leaf 0 Leaf -> 0"
     ]
   where
     run :: Text -> Assertion
