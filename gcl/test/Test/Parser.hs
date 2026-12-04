@@ -3,11 +3,13 @@
 module Test.Parser where
 
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Pretty
   ( toByteString,
     toText,
   )
 import Prettyprinter (Pretty)
+import Syntax.Concrete.Types (Program (..), ProofLit (..))
 import Syntax.Parser (Parser)
 import qualified Syntax.Parser as Parser
 import qualified Syntax.Parser.Definition as Parser
@@ -38,6 +40,7 @@ tests =
       type',
       definition,
       definitionBlock,
+      proofLiterals,
       declaration,
       statement,
       parseError,
@@ -320,6 +323,42 @@ definitionBlock =
     ]
   where
     run = parserIso Parser.definitionBlock
+
+--------------------------------------------------------------------------------
+
+proofLiterals :: TestTree
+proofLiterals =
+  testGroup
+    "Proof literals"
+    [ testCase "separate blocks preserve their text and the declaration between them" $ do
+        let source =
+              Text.unlines
+                [ "{-#",
+                  "True",
+                  "---",
+                  "first line",
+                  "---",
+                  "last line",
+                  "#-}",
+                  "var x : Int",
+                  "{-# False --- another proof #-}"
+                ]
+            check (Program _ decls _ _ proofs) = do
+              length decls @?= 1
+              [(p, body) | ProofLit p body _ <- proofs]
+                @?= [("True", "first line\n---\nlast line"), ("False", "another proof")]
+        case parseProgram source of
+          Left err -> assertFailure (show err)
+          Right program -> do
+            check program
+            either (assertFailure . show) check (parseProgram (toText program)),
+      testCase "a missing separator cannot be taken from the next proof" $
+        case parseProgram (Text.unlines ["{-# True #-}", "{-# False --- proof #-}"]) of
+          Left _ -> pure ()
+          Right _ -> assertFailure "expected a parse error for a proof without a separator"
+    ]
+  where
+    parseProgram = Parser.scanAndParse Parser.program "<test>"
 
 --------------------------------------------------------------------------------
 

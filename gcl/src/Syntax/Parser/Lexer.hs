@@ -142,7 +142,7 @@ data Tok
   | TokPragmaClose -- "#-}"
   | TokProofSep -- proof block separator "---"
   | TokBackslash
-  | TokProof Text Text
+  | TokProof Text
   deriving (Eq, Ord)
 
 instance Show Tok where
@@ -241,7 +241,7 @@ instance Show Tok where
     TokPragmaClose -> "#-}"
     TokProofSep -> "---"
     TokBackslash -> "\\"
-    TokProof proof proofText -> "proof " <> Text.unpack proof <> ": " <> Text.unpack proofText
+    TokProof contents -> "{-#" <> Text.unpack contents <> "#-}"
 
 --------------------------------------------------------------------------------
 
@@ -476,14 +476,9 @@ lexer :: Lexer Tok
 lexer =
   mconcat
     [ -- tokens to be sent to the parser
-      token $ -- XXX: why all the brackets?
-        longestShortest ((,) <$> (string "{-#" *> many (psym isSpace)) *> many anySym <* string "---") $
-          \proof ->
-            TokProof ((Text.strip . Text.pack) proof)
-              . (Text.strip . Text.pack)
-              <$> ( many (psym isSpace)
-                      *> (many anySym <* string "#-}")
-                  ),
+      token $
+        longestShortest (string "{-#") $
+          const (TokProof . Text.pack <$> many anySym <* string "#-}"),
       token (longest tokRE),
       -- Handling {- #anchor ... -} and {- ... -}
       -- token $

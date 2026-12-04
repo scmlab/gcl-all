@@ -4,6 +4,7 @@
 module Syntax.Parser.Program where
 
 import Data.List (foldl')
+import qualified Data.Text as Text
 import GCL.Range (R (..))
 import Syntax.Common.Types (Name)
 import qualified Syntax.Concrete.Types as C
@@ -109,8 +110,11 @@ notTokPragmaClose _ = True
 
 proofLit :: Parser C.ProofLit
 proofLit = do
-  ((proof, proofText), range) <- getRange $ extract tokProof
-  return $ C.ProofLit proof proofText range
+  (contents, range) <- getRange $ extract tokProof
+  let (proof, suffix) = Text.breakOn "---" contents
+  case Text.stripPrefix "---" suffix of
+    Just proofText -> return $ C.ProofLit (Text.strip proof) (Text.strip proofText) range
+    Nothing -> fail "expected proof separator ---"
   where
-    tokProof (TokProof proof proofText) = Just (proof, proofText)
+    tokProof (TokProof contents) = Just contents
     tokProof _ = Nothing
