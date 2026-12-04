@@ -5,12 +5,13 @@
 
 module Pretty.Concrete where
 
+import Data.List (sortOn)
 import Data.Text (unpack)
 import GCL.Range ()
 import Pretty.Common ()
 import Pretty.Util
 import Pretty.Variadic
-import Prettyprinter (Pretty (pretty))
+import Prettyprinter (Pretty (pretty), vsep)
 import Syntax.Common
 import Syntax.Concrete
 import Syntax.Parser.Lexer (Tok (..))
@@ -165,7 +166,18 @@ instance Pretty Program where
 
 instance PrettyWithRange Program where
   prettyWithRange (Program defns decls stmts pragmas proofs) =
-    prettyWithRange defns <> prettyWithRange decls <> prettyWithRange stmts <> prettyWithRange pragmas <> prettyWithRange proofs
+    mconcat (sortOn startOf constructs)
+    where
+      constructs =
+        concat
+          [ map prettyWithRange defns,
+            map prettyWithRange decls,
+            map prettyWithRange stmts,
+            map prettyWithRange pragmas,
+            map prettyWithRange proofs
+          ]
+      startOf (DocWithRange _ start _) = Just start
+      startOf Empty = Nothing
 
 --------------------------------------------------------------------------------
 
@@ -541,4 +553,5 @@ instance PrettyWithRange PragmaContent where
   prettyWithRange (Proof p s t) = (prettyWithRange . map (fmap show)) p <> prettyWithRange s <> (prettyWithRange . map (fmap show)) t
 
 instance PrettyWithRange ProofLit where
-  prettyWithRange (ProofLit p pt r) = fromDoc (Just r) (pretty p <> pretty pt)
+  prettyWithRange (ProofLit p pt r) =
+    fromDoc (Just r) (vsep ["{-#", pretty p, "---", pretty pt, "#-}"])
