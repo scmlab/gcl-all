@@ -6,9 +6,11 @@ import Control.Monad.State (evalState)
 import qualified Data.Map as Map
 import Data.Text (Text)
 import GCL.Common (Free (freeVars))
-import GCL.Range (mkPos, mkRange)
+import GCL.Dependency (evalDependencyResolution)
+import GCL.Range (maybeRangeOf, mkPos, mkRange)
 import GCL.Type2.Infer (checkDuplicateBinders, infer)
 import GCL.Type2.Subst (applySubst)
+import GCL.Type2.ToTyped (runToTyped)
 import GCL.Type2.Types (TypeError (..), mkInference, runTI, typeToType)
 import Pretty (toText)
 import qualified Syntax.Abstract.Operator as AO
@@ -266,7 +268,23 @@ tests =
         inferSource "<| + i j i : i < 3 : i |>"
           @?= Left (DuplicatedIdentifiers [Name "i" Nothing]),
       testCase "distinct quantifier binders are accepted" $
-        inferSource "<| + i j : i < 3 : i |>" @?= Right intType
+        inferSource "<| + i j : i < 3 : i |>" @?= Right intType,
+      testCase "an undeclared name in a con property is a scope error" $
+        assertNotInScope "X" (mkRange (mkPos 1 15) (mkPos 1 16)) $
+          splitProperties "con N : Int { X > 0 }",
+      testCase "an undeclared name in a var property is a scope error" $
+        assertNotInScope "Y" (mkRange (mkPos 1 19) (mkPos 1 20)) $
+          splitProperties "var x : Int { x > Y }",
+      testCase "only properties over constants alone are global" $
+        splitProperties "con N : Int { N > 0 }\nvar x : Int { x > N }"
+          @?= Right (["N > 0"], ["x > N"]),
+      testCase "a property may use a definition" $
+        splitProperties "{:\n  f : Int -> Int\n  f x = x + 1\n:}\ncon N : Int { f N > 0 }"
+          @?= Right ([], ["f N > 0"]),
+      -- g changes whenever x is assigned, so g > 0 only holds initially.
+      testCase "a property using a definition that depends on a var is not global" $
+        splitProperties "{:\n  g = x + 1\n:}\nvar x : Int { g > 0 }"
+          @?= Right ([], ["g > 0"])
     ]
   where
     assertArrowType actual =
@@ -275,6 +293,14 @@ tests =
           argument @?= intType
           result @?= boolType
         other -> assertFailure $ "expected Arrow TApp, got: " <> show other
+
+    -- Name equality ignores ranges, so the range is compared separately.
+    assertNotInScope name range result =
+      case result of
+        Left (NotInScope actual) -> do
+          actual @?= Name name Nothing
+          maybeRangeOf actual @?= Just range
+        other -> assertFailure $ "expected NotInScope, got: " <> show other
 
 intType :: A.Type
 intType = A.TBase A.TInt Nothing
@@ -312,3 +338,17 @@ inferDefinition source =
                 Left err -> Left err
                 Right ((_, ty, _), _) -> Right ty
             _ -> error "expected a value definition in test source"
+
+-- | Type-check a program that has only definitions and declarations, and return
+--   its declaration properties: the global ones, and those asserted initially.
+splitProperties :: Text -> Either TypeError ([Text], [Text])
+splitProperties source =
+  case Parser.scanAndParse Parser.program "<test>" source of
+    Left _ -> error "parse failure in test source"
+    Right concrete ->
+      case AT.runAbstractTransform concrete of
+        Left _ -> error "parse failure in test source"
+        Right abstract -> do
+          resolved <- evalDependencyResolution abstract
+          (T.Program _ _ globalProps stmts _, _) <- runToTyped resolved mempty
+          return (map toText globalProps, [toText p | T.Assert p _ <- stmts])
