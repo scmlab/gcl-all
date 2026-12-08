@@ -36,7 +36,16 @@ tests =
             change = mkLSPMove (LSP.Range (LSP.Position 0 0) (LSP.Position 0 0)) "\n"
             moved = applyMovesToFileState [change] fs
         poProofExists <$> onlyPO moved >>= (@?= True)
-        metadata Nothing moved @?= Right ("test.gcl", Nothing)
+        metadata Nothing moved @?= Right ("test.gcl", Nothing),
+      testCase "a hole applied to arguments before a spec has a function type" $ do
+        holeTypes "var x : Int\nvar a : Bool\na := {! x !}True\n[!\n!]\n{ True }\n" @?= Right ["Bool → Bool"]
+        holeTypes "var x : Int\n{ True }\nx := {! !} 1 2\n[!\n!]\n{ True }\n" @?= Right ["Int → Int → Int"],
+      testCase "holes inside an assigned expression have the types their context requires" $ do
+        holeTypes "var x : Int\n{ True }\nx := {! !} + 1\n{ True }\n" @?= Right ["Int"]
+        holeTypes "var x : Int\ncon f : Int -> Bool -> Int\n{ True }\nx := f {! !} {! !}\n{ True }\n" @?= Right ["Int", "Bool"]
+        holeTypes "var x : Int\nvar b : Bool\n{ True }\nx, b := {! !} 1, {! !} && b\n{ True }\n" @?= Right ["Int → Int", "Bool"],
+      testCase "a function bound by a quantifier before a spec does not crash the load" $
+        holeTypes "var b : Bool\n{ True }\nb := <| ∃ p : True : p 1 |>\n[!\n!]\n{ True }\n" @?= Right []
     ]
 
 source :: Text
@@ -57,3 +66,12 @@ metadata loadDocumentVersion fs = JSON.parseEither parser (toClientFileStateJSON
   where
     parser = JSON.withObject "gcl/update" $ \obj ->
       (,) <$> obj .: "filePath" <*> obj .: "loadDocumentVersion"
+
+-- | The hole types sent to the client. The whole payload is encoded first, so
+--   an error anywhere in it fails the test as it would fail the server.
+holeTypes :: Text -> Either String [Text]
+holeTypes text = JSON.eitherDecode (JSON.encode payload) >>= JSON.parseEither parser
+  where
+    payload = toClientFileStateJSON "test.gcl" Nothing (loaded text)
+    parser = JSON.withObject "gcl/update" $ \obj ->
+      obj .: "holes" >>= mapM (JSON.withObject "hole" (.: "holeType"))
