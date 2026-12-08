@@ -247,6 +247,16 @@ tests =
         evalState (reduce env quantifier [0]) (0 :: Int) @?= expected,
       testCase "function signatures render as arrows" $
         toText (A.mkArrowType intType boolType) @?= "Int → Bool",
+      testCase "array types render with the parentheses needed to read them back" $ do
+        let endpoint n = A.Lit (A.Num n) Nothing
+            interval = A.Interval (A.Including (endpoint 0)) (A.Excluding (endpoint 3)) Nothing
+            arrayOf ty = A.TArray interval ty Nothing
+            list ty = A.TApp (A.TData (Name "List" Nothing) Nothing) ty Nothing
+        toText (A.mkArrowType (arrayOf intType) intType) @?= "(array [ 0 .. 3 ) of Int) → Int"
+        toText (arrayOf (A.mkArrowType intType intType)) @?= "array [ 0 .. 3 ) of Int → Int"
+        toText (A.mkArrowType intType (arrayOf intType)) @?= "Int → array [ 0 .. 3 ) of Int"
+        toText (arrayOf (arrayOf intType)) @?= "array [ 0 .. 3 ) of array [ 0 .. 3 ) of Int"
+        toText (list (arrayOf intType)) @?= "List (array [ 0 .. 3 ) of Int)",
       testCase "substitution traverses nested Arrow applications" $ do
         let a = Name "a" Nothing
             polymorphic = A.mkArrowType (A.TVar a Nothing) (A.mkArrowType intType (A.TVar a Nothing))

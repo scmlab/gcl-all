@@ -137,7 +137,14 @@ instance Render Type where
   renderPrec _ (TBase TInt _) = "Int"
   renderPrec _ (TBase TBool _) = "Bool"
   renderPrec _ (TBase TChar _) = "Char"
-  renderPrec _ (TArray i b _) = "array" <+> render i <+> "of" <+> render b
+  -- The element type extends as far right as possible, so an array needs
+  -- parentheses unless it stands alone or ends an arrow.
+  renderPrec n (TArray i b _) = case n of
+    NoContext -> array
+    OpHOLE _ -> array
+    _ -> parensE array
+    where
+      array = "array" <+> render i <+> "of" <+> render b
   renderPrec _ (TTuple _) = "Tuple"
   renderPrec _ (TOp op) = render op
   -- TODO: Add support for more than one type operators.
