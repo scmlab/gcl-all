@@ -47,8 +47,6 @@ instance Pretty Program where
               vals''
             ],
         ":}",
-        -- ChAoS(Pretty): Do we render props as individual expressions? Or
-        -- renders them after pseudo vars like original do?
         "-- Properties",
         props'',
         "-- Program",
@@ -121,9 +119,6 @@ instance Pretty Stmt where
       <+> "new ("
       <+> hsep (punctuate ", " (map pretty es))
       <+> ")"
-  -- ChAoS(Pretty): Are these syntax supposed to be pseudo or reflect exact syntax
-  -- parsed by parser? Previously "*" in HLookup and HMutate are postfix, and dispose
-  -- uses "free" instead of "dispose"
   pretty (HLookup x e _) = pretty x <+> ":=" <+> "*" <> pretty e
   pretty (HMutate e1 e2 _) = "*" <> pretty e1 <+> ":=" <+> pretty e2
   pretty (Dispose e _) = pretty (show TokDispose) <+> pretty e

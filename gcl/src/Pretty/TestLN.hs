@@ -1,4 +1,4 @@
--- ChAoS(Pretty): Delete this test file once fully integrated?
+-- ChAoS(Pretty): Delete this test file once fully integrated.
 module Pretty.TestLN (prettyFile) where
 
 import Control.Monad.Except (runExcept)

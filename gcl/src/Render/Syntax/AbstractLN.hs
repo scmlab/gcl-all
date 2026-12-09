@@ -59,7 +59,8 @@ instance Render Expr where
     where
       -- ChAoS(Pretty): Rename to arg(X) to prevent weird rendering,
       -- this is caused by either having wildcard parameter or Case
-      -- expression which desugars from function pattern.
+      -- expression which desugars from function pattern. This is known
+      -- to be a faulty result by syntax conversion.
       preferredName
         | name == "_" || name == "" = "arg"
         | otherwise = name
@@ -67,8 +68,6 @@ instance Render Expr where
       (binder, opened) = openLam avoid (Lam preferredName expr range)
       body = "λ" <+> render binder <+> "→" <+> render opened
   renderPrec _ expr@(Quant {}) =
-    -- ChAoS(Render): horzE might wraps and breaks Quant expression into separated lines,
-    -- should we avoid this?
     "⟨"
       <+> renderQOp op
       <+> horzE (map render xs)
