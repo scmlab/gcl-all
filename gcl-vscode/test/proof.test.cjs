@@ -374,6 +374,7 @@ test("pending predicates are isolated by file and survive tab changes", async ()
   await h.update(true);
   await h.proof();
   await h.update(true, state(), 1, "other.gcl");
+  h.tab("other.gcl");
   assert.equal(h.dom.disabled, false);
   h.tab("test.gcl");
   assert.equal(h.dom.disabled, true);
@@ -554,7 +555,8 @@ test("closing a git: copy keeps the file's state and pending proofs", async () =
   const copy = h.addEditor("test.gcl", 2, { scheme: "git" });
   await h.update(true);
   await h.proof();
-  await h.update(true, otherState(), 1, "right.gcl"); // The panel moves on.
+  await h.update(true, otherState(), 1, "right.gcl");
+  h.tab("right.gcl"); // The panel moves on.
   h.close(copy.document); // e.g. the diff is closed.
   h.tab("test.gcl");
   assert.equal(h.pageFile, "test.gcl");
@@ -578,7 +580,27 @@ test("a page names a file whose path needs escaping", async () => {
   const odd = 'R&D/"a"<b>.gcl';
   h.addEditor(odd, 2);
   await h.update(true, otherState(), 1, odd);
+  h.tab(odd);
   assert.equal(h.pageFile, odd);
   await h.proof("y = 1");
   assert.deepEqual(h.writes, [[odd, "y = 1"]]);
+});
+
+test("a late update for another file does not replace the panel", async () => {
+  const h = await harness();
+  h.addEditor("background.gcl", 2);
+  await h.update(true);
+  const html = h.html;
+  await h.update(true, otherState(), 1, "background.gcl");
+  assert.equal(h.html, html);
+  h.tab("background.gcl"); // Its state is shown on its tab.
+  assert.equal(h.pageFile, "background.gcl");
+});
+
+test("an update for the shown file renders while the panel has focus", async () => {
+  const h = await harness();
+  await h.update(true);
+  h.window.activeTextEditor = undefined; // e.g. after a reduce click.
+  await h.update(false, otherState());
+  assert.match(h.html, /y = 1/);
 });

@@ -259,7 +259,15 @@ export async function activate(context: vscode.ExtensionContext) {
       if (errors.length === 0 && loadDocumentVersion !== null) {
         proofState.loaded(filePath, loadDocumentVersion);
       }
-      renderFileState(filePath);
+      // Show the active editor's file, or refresh the file already shown
+      // (e.g. after a reduce while the panel has focus). A late update for
+      // any other file is kept in fileStateMap and shown on its tab.
+      if (
+        vscode.window.activeTextEditor?.document === document ||
+        gclPanel.shownFile === filePath
+      ) {
+        renderFileState(filePath);
+      }
       await updateInlayHints(newClientFileState);
 
       async function updateInlayHints(newClientFileState: ClientFileState) {
