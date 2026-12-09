@@ -8,6 +8,7 @@ import qualified Test.Reduce2 as Reduce2
 import qualified Test.Reduce3 as Reduce3
 import qualified Test.Reduce4 as Reduce4
 import qualified Test.Render as Render
+import qualified Test.SMT as SMT
 import qualified Test.ServerLineEndings as ServerLineEndings
 import qualified Test.ServerReduce as ServerReduce
 import qualified Test.ServerUpdate as ServerUpdate
@@ -42,6 +43,7 @@ tests =
       Reduce3.tests,
       Reduce4.tests,
       Render.tests,
+      SMT.tests,
       ServerLineEndings.tests,
       ServerReduce.tests,
       ServerUpdate.tests,

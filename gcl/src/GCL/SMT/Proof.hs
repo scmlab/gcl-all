@@ -11,26 +11,25 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (runExceptT)
 import Control.Monad.Trans.State.Lazy (evalStateT, get, put)
 import qualified Data.Map as Map
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
 import Data.SBV
-  ( Kind (KBool, KBounded, KChar, KUnbounded),
+  ( Kind (KBool, KChar, KUnbounded),
     SBool,
-    SInteger,
     SMTReasonUnknown (UnknownTimeOut),
     SMTResult (Unknown),
     ThmResult (..),
-    isConcrete,
   )
 import Data.SBV.Dynamic
   ( Quantifier (..),
     SVal,
     svAnd,
+    svAsInteger,
     svDivide,
     svEqual,
     svExp,
-    svFromIntegral,
     svGreaterEq,
     svGreaterThan,
+    svInteger,
     svIte,
     svLessEq,
     svLessThan,
@@ -114,7 +113,7 @@ stripExpr expr
 stripExpr expr = (expr, False)
 
 hasStripTarget :: T.Expr -> Bool
-hasStripTarget = anyExpr (\e -> unsupportedQuantifier e || isApplication e || symbolicPower e)
+hasStripTarget = anyExpr (\e -> unsupportedQuantifier e || isApplication e || unsupportedPower e)
   where
     unsupportedQuantifier (T.Quant op _ _ _ _) = isNothing (quantifierKind op)
     unsupportedQuantifier _ = False
@@ -123,16 +122,34 @@ hasStripTarget = anyExpr (\e -> unsupportedQuantifier e || isApplication e || sy
     isApplication (T.App (T.Const {}) _ _) = True
     isApplication _ = False
 
-    symbolicPower (T.App (T.App (T.Op (C.ArithOp (C.Exp _)) _) _ _) exponentExpr _) =
+    unsupportedPower (T.App (T.App (T.Op (C.ArithOp (C.Exp _)) _) _ _) exponentExpr _) =
+      -- Checked first: it is cheap, and constantInt could compute large
+      -- powers before it reaches a variable.
       hasSymbolic exponentExpr
-    symbolicPower _ = False
+        || case constantInt exponentExpr of
+          Nothing -> True
+          Just n -> isJust (exponentError n)
+    unsupportedPower _ = False
 
-hasSymbolic :: T.Expr -> Bool
-hasSymbolic = anyExpr isVariable
-  where
+    hasSymbolic = anyExpr isVariable
     isVariable T.Var {} = True
     isVariable T.Const {} = True
     isVariable _ = False
+
+-- | Evaluate integer literals, numeric negation, and the binary operators in
+--   'intOp', which the SMT translation also uses. Return 'Nothing' when the
+--   expression cannot be evaluated within this subset.
+constantInt :: T.Expr -> Maybe Integer
+constantInt = (>>= svAsInteger) . value
+  where
+    value (T.Lit (A.Num n) _ _) = Just $ svInteger KUnbounded (toInteger n)
+    value (T.App (T.Op (C.ArithOp (C.NegNum _)) _) operand _) = svUNeg <$> value operand
+    value (T.App (T.App (T.Op (C.ArithOp op) _) l _) r _) = do
+      apply <- intOp op
+      l' <- value l
+      r' <- value r
+      either (const Nothing) Just (apply l' r')
+    value _ = Nothing
 
 anyExpr :: (T.Expr -> Bool) -> T.Expr -> Bool
 anyExpr predicate expr =
@@ -250,6 +267,14 @@ opToFunc (C.ChainOp op) = case op of
   C.LT _ -> genBinaryFunc svLessThan
   C.GT _ -> genBinaryFunc svGreaterThan
   _ -> return $ throwError $ "Unsupported chain op: " <> show op
+opToFunc (C.ArithOp op)
+  | Just apply <- intOp op =
+      curry'
+        ( \x y -> do
+            x' <- asVal x
+            y' <- asVal y
+            either throwError (return . convert) (apply x' y')
+        )
 opToFunc (C.ArithOp op) = case op of
   -- FIXME(ChAoS): Somehow svImplies is not visible?
   C.Implies _ -> genBinaryFunc (\x y -> svNot x `svOr` y)
@@ -261,24 +286,42 @@ opToFunc (C.ArithOp op) = case op of
   C.Neg _ -> genUnaryFunc svNot
   C.NegU _ -> genUnaryFunc svNot
   C.NegNum _ -> genUnaryFunc svUNeg
-  C.Add _ -> genBinaryFunc svPlus
-  C.Sub _ -> genBinaryFunc svMinus
-  C.Mul _ -> genBinaryFunc svTimes
-  C.Div _ -> genBinaryFunc svDivide
-  C.Mod _ -> genBinaryFunc svRem
-  C.Max _ -> genBinaryFunc (\x y -> svIte (x `svGreaterThan` y) x y)
-  C.Min _ -> genBinaryFunc (\x y -> svIte (x `svLessThan` y) x y)
-  C.Exp _ ->
-    curry'
-      ( \x y -> do
-          x' <- asVal x
-          y' <- asVal y
-          if isConcrete (SBV y' :: SInteger)
-            then return $ convert $ svExp x' (svFromIntegral (KBounded False 32) y')
-            else throwError "The SMT solver cannot handle symbolic exponents."
-      )
   _ -> return $ throwError $ "Unsupported arith op: " <> show op
 opToFunc (C.TypeOp _) = return $ throwError "Type Op is not yet implemented"
+
+-- | The binary integer operators. The result is an error message if the
+--   operands are not supported.
+intOp :: C.ArithOp -> Maybe (SVal -> SVal -> Either String SVal)
+intOp op = case op of
+  C.Add _ -> total svPlus
+  C.Sub _ -> total svMinus
+  C.Mul _ -> total svTimes
+  C.Div _ -> total svDivide
+  C.Mod _ -> total svRem
+  C.Max _ -> total (\x y -> svIte (x `svGreaterThan` y) x y)
+  C.Min _ -> total (\x y -> svIte (x `svLessThan` y) x y)
+  C.Exp _ -> Just power
+  _ -> Nothing
+  where
+    total f = Just (\x y -> Right (f x y))
+
+    power x y = case svAsInteger y of
+      Nothing -> Left "The SMT solver cannot handle symbolic exponents."
+      Just n -> maybe (Right (svExp x y)) Left (exponentError n)
+
+-- | Why a concrete exponent is not supported, or 'Nothing' if it is.
+exponentError :: Integer -> Maybe String
+exponentError n
+  | n < 0 = Just "The SMT solver cannot handle negative exponents."
+  | n > maxExponent = Just $ "The SMT solver cannot handle exponents larger than " <> show maxExponent <> "."
+  | otherwise = Nothing
+
+-- | 'svExp' expands a power into multiplications before z3 starts, so the
+--   solver timeout does not cover that work. z3 can also overrun its timeout
+--   on large powers: @x^1000 >= 0@ takes well under a second, but
+--   @x^10000 >= 0@ takes several.
+maxExponent :: Integer
+maxExponent = 1000
 
 genUnaryFunc :: (SVal -> SVal) -> (SValue -> BuildState SValue)
 genUnaryFunc = lift1'
