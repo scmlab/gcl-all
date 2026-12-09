@@ -51,6 +51,11 @@ async function harness() {
     editCount = 0,
     focusError = false,
     editWait;
+  // [file, predicate] of every inserted proof block.
+  const writes = [];
+  const recordInsert = (doc) => ({
+    insert: (_, text) => writes.push([doc.uri.fsPath, text.split("\n")[2]]),
+  });
   const editor = {
     document,
     viewColumn: 1,
@@ -58,12 +63,36 @@ async function harness() {
       editCount++;
       if (editResult instanceof Error) throw editResult;
       if (!editResult) return false;
-      build({ insert() {} });
+      build(recordInsert(document));
       document.version++;
       await editWait;
       return true;
     },
   };
+  const textDocuments = [document];
+  const editors = [editor];
+  const shown = [];
+  const requests = [];
+  // scheme "git" makes a read-only copy, like the old side of a diff; first
+  // puts it ahead of the other documents and editors.
+  function addEditor(fsPath, viewColumn, { scheme = "file", first } = {}) {
+    const doc = { ...document, uri: { fsPath, scheme }, version: 1 };
+    const added = {
+      document: doc,
+      viewColumn,
+      async edit(build) {
+        if (scheme !== "file") return false;
+        build(recordInsert(doc));
+        doc.version++;
+        return true;
+      },
+    };
+    const add = first ? "unshift" : "push";
+    textDocuments[add](doc);
+    editors[add](added);
+    window.visibleTextEditors[add](added);
+    return added;
+  }
   const webview = {
     cspSource: "vscode-webview:",
     asWebviewUri: (uri) => uri,
@@ -94,14 +123,20 @@ async function harness() {
     },
     onDidChangeActiveTextEditor: () => disposable,
     createOutputChannel: () => ({ ...disposable, appendLine() {} }),
-    async showTextDocument() {
+    async showTextDocument(doc, options) {
       if (focusError) throw new Error("focus failed");
+      shown.push([doc.uri.fsPath, options.viewColumn, options.preserveFocus]);
+      const shownEditor = editors.find((e) => e.document === doc);
+      if (!window.visibleTextEditors.includes(shownEditor))
+        window.visibleTextEditors.push(shownEditor);
+      return shownEditor;
     },
     showErrorMessage: (message) => errors.push(message),
   };
   const vscode = {
     window,
     workspace: {
+      textDocuments,
       onDidCloseTextDocument: (handler) => {
         closeDocument = handler;
         return disposable;
@@ -113,14 +148,16 @@ async function harness() {
       event() {}
       fire() {}
     },
-    ViewColumn: { Two: 2 },
+    ViewColumn: { One: 1, Two: 2 },
     Uri: { joinPath: (...parts) => parts.join("/") },
   };
   const client = {
     async start() {},
     async stop() {},
     async restart() {},
-    async sendRequest() {},
+    async sendRequest(method, params) {
+      requests.push([method, params]);
+    },
     onFileStateNotification: (handler) => {
       update = handler;
       return disposable;
@@ -140,13 +177,31 @@ async function harness() {
     subscriptions: [],
   });
 
+  // The file the current page names, as media/main.js reads it: the browser
+  // decodes the attribute.
+  const pageFile = () =>
+    /<body data-file-path="([^"]*)"/
+      .exec(html)?.[1]
+      .replace(/&quot;/g, '"')
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&");
+
   return {
     dom,
     document,
     errors,
     window,
+    textDocuments,
+    writes,
+    shown,
+    requests,
+    addEditor,
     get html() {
       return html;
+    },
+    get pageFile() {
+      return pageFile();
     },
     get editCount() {
       return editCount;
@@ -171,10 +226,14 @@ async function harness() {
         filePath,
         loadDocumentVersion: isLoad ? version : null,
       }),
-    proof: () => receive({ action: "proof", pred: "x = 0" }),
+    // A Proof click on the current page.
+    proof: (pred = "x = 0") =>
+      receive({ action: "proof", filePath: pageFile(), pred }),
+    // A message from any page, e.g. one already replaced.
+    send: (message) => receive(message),
     tab: (filePath) =>
       changeTabs({ changed: [{ input: { uri: { fsPath: filePath } } }] }),
-    close: () => closeDocument(document),
+    close: (doc = document) => closeDocument(doc),
   };
 }
 
@@ -322,14 +381,144 @@ test("pending predicates are isolated by file and survive tab changes", async ()
   assert.equal(h.dom.disabled, false);
 });
 
-test("a missing editor leaves the enabled button and panel unchanged", async () => {
+test("a closed document leaves the enabled button and panel unchanged", async () => {
   const h = await harness();
   await h.update(true);
   const replacements = h.dom.replacements;
-  h.window.activeTextEditor = undefined;
-  h.window.visibleTextEditors = [];
+  h.textDocuments.length = 0;
   await h.proof();
   assert.equal(h.editCount, 0);
   assert.equal(h.dom.disabled, false);
   assert.equal(h.dom.replacements, replacements);
+});
+
+function otherState() {
+  const s = state();
+  s.pos[0] = {
+    ...s.pos[0],
+    pred: "y = 1",
+    reducedPred: "y = 1",
+    strippedPred: "y = 1",
+  };
+  return s;
+}
+
+test("Proof writes to the shown file, not to the GCL editor focused last", async () => {
+  const h = await harness();
+  const left = h.window.activeTextEditor;
+  const right = h.addEditor("right.gcl", 3);
+  await h.update(true);
+  h.window.activeTextEditor = right;
+  await h.update(true, otherState(), 1, "right.gcl");
+  // Focusing test.gcl's editor leaves the page on right.gcl. The first click
+  // on the panel still finds that editor active.
+  h.window.activeTextEditor = left;
+  await h.proof("y = 1");
+  assert.deepEqual(h.writes, [["right.gcl", "y = 1"]]);
+});
+
+test("Proof writes to the shown file even when another GCL editor comes first", async () => {
+  const h = await harness();
+  const right = h.addEditor("right.gcl", 3);
+  await h.update(true);
+  h.window.activeTextEditor = right;
+  await h.update(true, otherState(), 1, "right.gcl");
+  // An earlier click has focused the panel, so no text editor is active.
+  // VS Code lists visible editors in the order they were created.
+  h.window.activeTextEditor = undefined;
+  await h.proof("y = 1");
+  assert.deepEqual(h.writes, [["right.gcl", "y = 1"]]);
+});
+
+test("a click from a replaced page acts on its own file and keeps the panel", async () => {
+  const h = await harness();
+  h.addEditor("right.gcl", 3);
+  await h.update(true);
+  await h.update(true, otherState(), 1, "right.gcl");
+  h.tab("right.gcl");
+  assert.equal(h.pageFile, "right.gcl");
+  await h.send({ action: "proof", filePath: "test.gcl", pred: "x = 0" });
+  assert.deepEqual(h.writes, [["test.gcl", "x = 0"]]);
+  assert.equal(h.pageFile, "right.gcl");
+  assert.equal(h.dom.disabled, false);
+});
+
+test("a hidden document is shown in the first group before inserting", async () => {
+  const h = await harness();
+  await h.update(true);
+  h.window.activeTextEditor = undefined;
+  h.window.visibleTextEditors = [];
+  await h.proof();
+  assert.deepEqual(h.shown[0], ["test.gcl", 1, true]);
+  assert.deepEqual(h.writes, [["test.gcl", "x = 0"]]);
+  assert.equal(h.dom.disabled, true);
+});
+
+test("reduce requests name the page's file, not the current editor's", async () => {
+  const h = await harness();
+  h.addEditor("right.gcl", 3);
+  // test.gcl's editor, focused last, is still active at the first click.
+  const message = { action: "reduce", filePath: "right.gcl", po: 0, redex: [] };
+  await h.send(message);
+  assert.deepEqual(h.requests, [["gcl/reduce", message]]);
+});
+
+test("reduce requests go out even when no editor shows the page's file", async () => {
+  const h = await harness();
+  h.window.activeTextEditor = undefined;
+  h.window.visibleTextEditors = []; // e.g. test.gcl is behind another tab
+  const message = { action: "reduce", filePath: "test.gcl", po: 0, redex: [] };
+  await h.send(message);
+  assert.deepEqual(h.requests, [["gcl/reduce", message]]);
+});
+
+test("a delayed reduce for a closed file is ignored", async () => {
+  const h = await harness();
+  await h.update(true);
+  const message = { action: "reduce", filePath: h.pageFile, po: 0, redex: [] };
+  h.textDocuments.length = 0;
+  h.close();
+  await h.send(message);
+  assert.deepEqual(h.requests, []);
+});
+
+test("a message without a file is ignored", async () => {
+  const h = await harness();
+  h.addEditor("test.gcl", 2, { scheme: "git" }); // Not a file on disk.
+  await h.update(true);
+  await h.send({ action: "reduce", po: 0, redex: [] });
+  await h.send({ action: "proof", pred: "x = 0" });
+  assert.deepEqual(h.requests, []);
+  assert.equal(h.editCount, 0);
+});
+
+test("a click for a file switched to another language is ignored", async () => {
+  const h = await harness();
+  await h.update(true);
+  const filePath = h.pageFile;
+  h.close(); // Switching the language closes the file for the server.
+  h.document.languageId = "plaintext";
+  await h.proof();
+  await h.send({ action: "reduce", filePath, po: 0, redex: [] });
+  assert.equal(h.editCount, 0);
+  assert.deepEqual(h.requests, []);
+});
+
+test("Proof writes to the file, not to a git: copy with the same path", async () => {
+  const h = await harness();
+  h.addEditor("test.gcl", 2, { scheme: "git", first: true }); // A diff.
+  await h.update(true);
+  await h.proof();
+  assert.deepEqual(h.writes, [["test.gcl", "x = 0"]]);
+  assert.equal(h.dom.disabled, true);
+});
+
+test("a page names a file whose path needs escaping", async () => {
+  const h = await harness();
+  const odd = 'R&D/"a"<b>.gcl';
+  h.addEditor(odd, 2);
+  await h.update(true, otherState(), 1, odd);
+  assert.equal(h.pageFile, odd);
+  await h.proof("y = 1");
+  assert.deepEqual(h.writes, [[odd, "y = 1"]]);
 });

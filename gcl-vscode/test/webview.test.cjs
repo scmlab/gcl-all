@@ -26,6 +26,7 @@ function clickRedex(expressionData, redexPath, nested = false) {
         messages.push(JSON.parse(JSON.stringify(message))),
     }),
     document: {
+      body: { dataset: { filePath: "test.gcl" } },
       querySelectorAll: (selector) =>
         selector === ".gcl-redex" ? [redex] : [],
     },
@@ -45,6 +46,7 @@ function clickRedex(expressionData, redexPath, nested = false) {
 test("a root PO redex keeps the empty path and legacy PO request", () => {
   assert.deepEqual(clickRedex({ po: "0" }, ""), {
     action: "reduce",
+    filePath: "test.gcl",
     po: 0,
     redex: [],
   });
@@ -53,6 +55,7 @@ test("a root PO redex keeps the empty path and legacy PO request", () => {
 test("a nested PO click uses the bound redex rather than its inner location span", () => {
   assert.deepEqual(clickRedex({ po: "2" }, "1,0", true), {
     action: "reduce",
+    filePath: "test.gcl",
     po: 2,
     redex: [1, 0],
   });
@@ -63,6 +66,7 @@ for (const tag of ["SpecificationPrecondition", "SpecificationPostcondition"]) {
     const target = { tag, contents: 41 };
     assert.deepEqual(clickRedex({ target: JSON.stringify(target) }, "", true), {
       action: "reduce",
+      filePath: "test.gcl",
       target,
       redex: [],
     });
@@ -84,6 +88,7 @@ test("Proof sends the bound predicate without changing the button DOM", () => {
       postMessage: (message) => messages.push(message),
     }),
     document: {
+      body: { dataset: { filePath: "test.gcl" } },
       querySelectorAll: (selector) => (selector === ".proof" ? [button] : []),
     },
   });
@@ -95,5 +100,6 @@ test("Proof sends the bound predicate without changing the button DOM", () => {
   assert.equal(button.disabled, false);
   assert.equal(messages.length, 1);
   assert.equal(messages[0].action, "proof");
+  assert.equal(messages[0].filePath, "test.gcl");
   assert.equal(messages[0].pred, "x = 0");
 });
