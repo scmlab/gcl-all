@@ -230,6 +230,22 @@ export async function activate(context: vscode.ExtensionContext) {
       );
       outputChannel.appendLine(JSON.stringify({ specs }, null, 2));
 
+      // Closing a file, or switching it to another language, does not stop a
+      // load of it that is under way: its results can arrive afterwards, even
+      // after a reopen. They describe text that is gone. Kept, they would
+      // outlive the file, and their version would hide later insertions from
+      // ProofState.
+      const document = findGclDocument(filePath);
+      if (!document) return;
+      // A reopened document can count its versions from 1 again, e.g. when
+      // its file changed while it was closed: a load of a later version than
+      // it has came from before the close.
+      if (
+        loadDocumentVersion !== null &&
+        loadDocumentVersion > document.version
+      )
+        return;
+
       let newClientFileState: ClientFileState = {
         errors,
         holes,

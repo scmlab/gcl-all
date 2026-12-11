@@ -370,6 +370,7 @@ test("a focus failure does not discard a successfully inserted proof", async () 
 
 test("pending predicates are isolated by file and survive tab changes", async () => {
   const h = await harness();
+  h.addEditor("other.gcl", 2);
   await h.update(true);
   await h.proof();
   await h.update(true, state(), 1, "other.gcl");
@@ -379,6 +380,40 @@ test("pending predicates are isolated by file and survive tab changes", async ()
   h.close();
   await h.update(true, state(), 1);
   assert.equal(h.dom.disabled, false);
+});
+
+test("a load that finishes after its file has closed is ignored", async () => {
+  const h = await harness();
+  h.document.version = 30;
+  await h.update(true);
+  h.textDocuments.length = 0;
+  h.close();
+  await h.update(true); // A reload of version 30 that was under way.
+  // Its file changed while it was closed, so the reopened document counts
+  // its versions from 1 again.
+  h.document.version = 1;
+  h.textDocuments.push(h.document);
+  await h.update(true);
+  await h.proof();
+  await h.proof();
+  assert.equal(h.editCount, 1);
+  assert.equal(h.dom.disabled, true);
+});
+
+test("a load from before a close that arrives after a reopen is ignored", async () => {
+  const h = await harness();
+  h.document.version = 30;
+  await h.update(true);
+  h.close();
+  // Changed on disk while closed, and reopened before the reload under way
+  // finished.
+  h.document.version = 1;
+  await h.update(true, state(), 30);
+  await h.update(true);
+  await h.proof();
+  await h.proof();
+  assert.equal(h.editCount, 1);
+  assert.equal(h.dom.disabled, true);
 });
 
 test("a closed document leaves the enabled button and panel unchanged", async () => {
@@ -524,6 +559,18 @@ test("closing a git: copy keeps the file's state and pending proofs", async () =
   h.tab("test.gcl");
   assert.equal(h.pageFile, "test.gcl");
   assert.equal(h.dom.disabled, true);
+});
+
+test("results that arrive after a switch to another language are ignored", async () => {
+  const h = await harness();
+  await h.update(true);
+  const html = h.html;
+  h.close(); // Switching the language closes the file for the server.
+  h.document.languageId = "plaintext";
+  await h.update(true, otherState()); // A reload that was under way.
+  assert.equal(h.html, html);
+  h.tab("test.gcl");
+  assert.equal(h.html, html);
 });
 
 test("a page names a file whose path needs escaping", async () => {
