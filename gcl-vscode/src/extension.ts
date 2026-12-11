@@ -144,6 +144,9 @@ export async function activate(context: vscode.ExtensionContext) {
 
   const closeDocDisposable = vscode.workspace.onDidCloseTextDocument(
     (document) => {
+      // Closing a git: copy of a file, such as the old side of a diff, leaves
+      // the file open.
+      if (!isGclFile(document)) return;
       fileStateMap.delete(document.uri.fsPath);
       proofState.forget(document.uri.fsPath);
     },

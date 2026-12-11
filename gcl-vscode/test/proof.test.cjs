@@ -513,6 +513,19 @@ test("Proof writes to the file, not to a git: copy with the same path", async ()
   assert.equal(h.dom.disabled, true);
 });
 
+test("closing a git: copy keeps the file's state and pending proofs", async () => {
+  const h = await harness();
+  h.addEditor("right.gcl", 3);
+  const copy = h.addEditor("test.gcl", 2, { scheme: "git" });
+  await h.update(true);
+  await h.proof();
+  await h.update(true, otherState(), 1, "right.gcl"); // The panel moves on.
+  h.close(copy.document); // e.g. the diff is closed.
+  h.tab("test.gcl");
+  assert.equal(h.pageFile, "test.gcl");
+  assert.equal(h.dom.disabled, true);
+});
+
 test("a page names a file whose path needs escaping", async () => {
   const h = await harness();
   const odd = 'R&D/"a"<b>.gcl';
