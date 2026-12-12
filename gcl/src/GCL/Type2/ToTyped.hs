@@ -306,9 +306,9 @@ toTypedAssign names exprs range
                     Just (A.Forall _ ty) -> return ty
                     Nothing -> throwError $ NotInScope name
                   Right _ -> freshTVar
-                (_, exprTy, expr') <- infer expr
-                subst <- lift $ unify ty exprTy (maybeRangeOf lhs)
-                let expr'' = applySubstExpr subst expr'
+                (s1, exprTy, expr') <- infer expr
+                s2 <- lift $ unify ty exprTy (maybeRangeOf lhs)
+                let expr'' = applySubstExpr (s2 <> s1) expr'
                 return $ case lhs of
                   Left name ->
                     Left (name, expr'')
