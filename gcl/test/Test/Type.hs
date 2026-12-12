@@ -5,6 +5,8 @@ module Test.Type (tests) where
 import Control.Monad.State (evalState)
 import qualified Data.Map as Map
 import Data.Text (Text)
+import qualified Data.Text as Text
+import Error (Error (TypeError))
 import GCL.Common (Free (freeVars))
 import GCL.Dependency (evalDependencyResolution)
 import GCL.Range (maybeRangeOf, mkPos, mkRange)
@@ -13,6 +15,7 @@ import GCL.Type2.Subst (applySubst)
 import GCL.Type2.ToTyped (runToTyped)
 import GCL.Type2.Types (TypeError (..), mkInference, runTI, typeToType)
 import Pretty (toText)
+import Server.Load (loadAndDig)
 import qualified Syntax.Abstract.Operator as AO
 import qualified Syntax.Abstract.Types as A
 import Syntax.Common.Types (Name (..), TypeOp (..))
@@ -56,6 +59,28 @@ tests =
       testCase "Arrow types with different components are unequal" $ do
         A.mkArrowType boolType boolType /= A.mkArrowType intType boolType @? "different argument types"
         A.mkArrowType intType intType /= A.mkArrowType intType boolType @? "different result types",
+      testCase "a con applied as a type constructor is rejected" $
+        assertUndefinedType "B" (2, 9) "con B : Int\nvar f : B x",
+      testCase "a con used as a type is rejected" $
+        assertUndefinedType "B" (2, 9) "con B : Int\nvar f : B",
+      testCase "a con used as an array element type is rejected" $
+        assertUndefinedType "B" (2, 27) "con B : Bool\nvar a : array [0 .. 3) of B",
+      testCase "a defined value applied as a type constructor is rejected" $
+        assertUndefinedType "K" (3, 7) "{:\n  K = 1\n  g : K Int -> Int\n  g x = 1\n:}",
+      testCase "a defined value used as an array element type in a signature is rejected" $
+        assertUndefinedType "K" (3, 25) "{:\n  K = 1\n  g : array [0 .. 3) of K\n  g = g\n:}",
+      testCase "an unapplied type constructor is rejected as an array element type" $
+        case loadTypeError "{:\n  data T a = C a\n  g : array [0 .. 3) of T\n  g = g\n:}" of
+          Just (UnifyFailed _ _ range) -> range @?= Just (mkRange (mkPos 3 25) (mkPos 3 26))
+          other -> assertFailure $ "expected UnifyFailed, got: " <> show other,
+      testCase "array types are accepted inside function types" $ do
+        loadTypeError "var f : (array [0 .. 3) of Int) -> Int" @?= Nothing
+        loadTypeError "var f : Int -> array [0 .. 3) of Int" @?= Nothing
+        loadTypeError "var a : array [0 .. 3) of (Int -> array [0 .. 2) of Int)" @?= Nothing,
+      testCase "nested array types are accepted" $
+        loadTypeError "var a : array [0 .. 3) of array [0 .. 2) of Int" @?= Nothing,
+      testCase "a data type is accepted as a type constructor" $
+        loadTypeError "{:\n  data T a = N | C a (T a)\n  g : T (T Int) -> Int\n  g x = 1\n:}" @?= Nothing,
       testCase "typeOf lambda application returns its result type" $ do
         let x = Name "x" Nothing
             identity = T.Lam x intType (T.Var x intType Nothing) Nothing
@@ -224,6 +249,16 @@ tests =
         evalState (reduce env quantifier [0]) (0 :: Int) @?= expected,
       testCase "function signatures render as arrows" $
         toText (A.mkArrowType intType boolType) @?= "Int → Bool",
+      testCase "array types render with the parentheses needed to read them back" $ do
+        let endpoint n = A.Lit (A.Num n) Nothing
+            interval = A.Interval (A.Including (endpoint 0)) (A.Excluding (endpoint 3)) Nothing
+            arrayOf ty = A.TArray interval ty Nothing
+            list ty = A.TApp (A.TData (Name "List" Nothing) Nothing) ty Nothing
+        toText (A.mkArrowType (arrayOf intType) intType) @?= "(array [ 0 .. 3 ) of Int) → Int"
+        toText (arrayOf (A.mkArrowType intType intType)) @?= "array [ 0 .. 3 ) of Int → Int"
+        toText (A.mkArrowType intType (arrayOf intType)) @?= "Int → array [ 0 .. 3 ) of Int"
+        toText (arrayOf (arrayOf intType)) @?= "array [ 0 .. 3 ) of array [ 0 .. 3 ) of Int"
+        toText (list (arrayOf intType)) @?= "List (array [ 0 .. 3 ) of Int)",
       testCase "substitution traverses nested Arrow applications" $ do
         let a = Name "a" Nothing
             polymorphic = A.mkArrowType (A.TVar a Nothing) (A.mkArrowType intType (A.TVar a Nothing))
@@ -321,6 +356,24 @@ inferSource source =
           case runTI (infer abstract) mempty mkInference of
             Left err -> Left err
             Right ((_, ty, _), _) -> Right ty
+
+-- | The type error reported when a program is loaded, if any.
+loadTypeError :: Text -> Maybe TypeError
+loadTypeError source =
+  case loadAndDig "<test>" source of
+    Right (_, Left (TypeError err)) -> Just err
+    Right (_, Right _) -> Nothing
+    _ -> error "unexpected parse or structure error in test source"
+
+-- | Loading reports the name at the given line and column as an undefined type.
+--   Name equality ignores ranges, so the range is compared separately.
+assertUndefinedType :: Text -> (Int, Int) -> Text -> Assertion
+assertUndefinedType name (line, col) source =
+  case loadTypeError source of
+    Just (UndefinedType (Name actual actualRange)) -> do
+      actual @?= name
+      actualRange @?= Just (mkRange (mkPos line col) (mkPos line (col + Text.length name)))
+    other -> assertFailure $ "expected UndefinedType, got: " <> show other
 
 -- | Type-check the body of the first definition in a program's definition
 --   block, so a test goes through the same desugaring a user's file does.
