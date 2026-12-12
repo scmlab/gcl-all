@@ -111,6 +111,25 @@ tests =
           A.Lam _ (A.Case _ [(_, A.Lit (A.Num 0) _)] _) _ -> return ()
           other -> assertFailure ("unexpected shape: " ++ show other),
       -- {:
+      --   f _ x = x
+      --   g x _ = x
+      -- :}
+      --
+      -- 只有一個 clause、參數都是 binder 或 _ 的定義，直接 desugar 成巢狀
+      -- lambda，_ 也佔一層 lambda（名字是 ""），只是不能被引用。
+      -- f 的 body x 是最內層的 binder，所以是 BName 0。
+      -- g 的 body x 要跳過 _ 那層 lambda，所以是 BName 1。
+      testCase "each wildcard parameter takes a lambda" $ do
+        prog <- convert (Text.unlines ["{:", "  f _ x = x", "  g x _ = x", ":}"])
+        f <- lookupVal "f" prog
+        case f of
+          A.Lam _ (A.Lam _ (A.Var v _) _) _ -> v @?= A.BName 0
+          other -> assertFailure ("unexpected shape of f: " ++ show other)
+        g <- lookupVal "g" prog
+        case g of
+          A.Lam _ (A.Lam _ (A.Var v _) _) _ -> v @?= A.BName 1
+          other -> assertFailure ("unexpected shape of g: " ++ show other),
+      -- {:
       --   h x x = x
       -- :}
       --
