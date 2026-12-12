@@ -1,7 +1,7 @@
 // The module 'vscode' contains the VS Code extensibility API
 // Import the module and reference it with the alias vscode in your code below
 import * as vscode from "vscode";
-import { executeOnGclEditor, retrieveGclEditor } from "./utils";
+import { executeOnGclEditor } from "./utils";
 import {
   start,
   stop,
@@ -96,7 +96,12 @@ export async function activate(context: vscode.ExtensionContext) {
   const gclPanel = new GclPanel(context);
   function renderFileState(filePath: string) {
     const state = fileStateMap.get(filePath);
-    if (state) gclPanel.rerender(proofState.forDisplay(filePath, state));
+    if (state)
+      gclPanel.rerender(filePath, proofState.forDisplay(filePath, state));
+  }
+  // Refresh the panel only if it still shows this file.
+  function renderShownFile(filePath: string) {
+    if (gclPanel.shownFile === filePath) renderFileState(filePath);
   }
 
   gclPanel.showLoading(context.extensionPath);
@@ -139,6 +144,9 @@ export async function activate(context: vscode.ExtensionContext) {
 
   const closeDocDisposable = vscode.workspace.onDidCloseTextDocument(
     (document) => {
+      // Closing a git: copy of a file, such as the old side of a diff, leaves
+      // the file open.
+      if (!isGclFile(document)) return;
       fileStateMap.delete(document.uri.fsPath);
       proofState.forget(document.uri.fsPath);
     },
@@ -222,6 +230,22 @@ export async function activate(context: vscode.ExtensionContext) {
       );
       outputChannel.appendLine(JSON.stringify({ specs }, null, 2));
 
+      // Closing a file, or switching it to another language, does not stop a
+      // load of it that is under way: its results can arrive afterwards, even
+      // after a reopen. They describe text that is gone. Kept, they would
+      // outlive the file, and their version would hide later insertions from
+      // ProofState.
+      const document = findGclDocument(filePath);
+      if (!document) return;
+      // A reopened document can count its versions from 1 again, e.g. when
+      // its file changed while it was closed: a load of a later version than
+      // it has came from before the close.
+      if (
+        loadDocumentVersion !== null &&
+        loadDocumentVersion > document.version
+      )
+        return;
+
       let newClientFileState: ClientFileState = {
         errors,
         holes,
@@ -247,21 +271,25 @@ export async function activate(context: vscode.ExtensionContext) {
 
   gclPanel.panel.webview.onDidReceiveMessage(
     async (message: WebviewMessage) => {
+      // Act on the file of the page the message came from, not on whichever
+      // GCL editor looks current: that guess can be another file, such as
+      // the editor focused last or, once the panel has focus, the first
+      // visible one. Drop a click for a file that is no longer open as GCL:
+      // the server no longer has it.
+      const filePath = message.filePath;
+      const document = findGclDocument(filePath);
+      if (!document) return;
+
       switch (message.action) {
         case "reduce":
-          executeOnGclEditor(async (editor) => {
-            const filePath = editor?.document.uri.fsPath;
-            await sendRequest("gcl/reduce", { filePath, ...message });
-          });
+          await sendRequest("gcl/reduce", message);
           return;
         case "proof": {
-          const editor = retrieveGclEditor();
-          if (!editor) return;
-          const filePath = editor.document.uri.fsPath;
           if (!proofState.begin(filePath, message.pred)) return;
-          renderFileState(filePath);
+          renderShownFile(filePath);
           let applied = false;
           try {
+            const editor = await editorFor(document);
             applied = await insertProofBlock(editor, message.pred);
             if (applied) {
               proofState.inserted(
@@ -280,9 +308,7 @@ export async function activate(context: vscode.ExtensionContext) {
             if (!applied) proofState.cancel(filePath, message.pred);
             vscode.window.showErrorMessage(`Proof action failed: ${error}`);
           } finally {
-            if (retrieveGclEditor()?.document.uri.fsPath === filePath) {
-              renderFileState(filePath);
-            }
+            renderShownFile(filePath);
           }
           return;
         }
@@ -290,6 +316,37 @@ export async function activate(context: vscode.ExtensionContext) {
     },
     undefined,
     context.subscriptions,
+  );
+}
+
+// Whether the server checks this document: GCL in a file on disk. A git:
+// copy, such as the old side of a diff, has the same fsPath but is not the
+// file. Switching a file to another language closes it for the server.
+function isGclFile(document: vscode.TextDocument): boolean {
+  return document.uri.scheme === "file" && document.languageId === "gcl";
+}
+
+// The open document of the GCL file at this path, if any.
+function findGclDocument(filePath: string): vscode.TextDocument | undefined {
+  return vscode.workspace.textDocuments.find(
+    (doc) => isGclFile(doc) && doc.uri.fsPath === filePath,
+  );
+}
+
+// A visible editor of the document. A hidden document (e.g. behind another
+// tab) is shown in the first editor group, which is usually not the panel's.
+async function editorFor(
+  document: vscode.TextDocument,
+): Promise<vscode.TextEditor> {
+  const visible = vscode.window.visibleTextEditors.find(
+    (editor) => editor.document === document,
+  );
+  return (
+    visible ??
+    vscode.window.showTextDocument(document, {
+      viewColumn: vscode.ViewColumn.One,
+      preserveFocus: true,
+    })
   );
 }
 
