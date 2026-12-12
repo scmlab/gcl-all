@@ -16,7 +16,7 @@ import GCL.Spec (Hole (..), HoleError, Spec (..))
 import GCL.Type2.Infer (typeCheck')
 import GCL.Type2.Subst (applySubst)
 import GCL.Type2.ToTyped (runToTyped)
-import GCL.Type2.Types (Env, Inference, runTI)
+import GCL.Type2.Types (Env, Inference, mkInference, runTI)
 import qualified GCL.Type2.Types as T
 import GCL.WP (collectTypedHole, runWP, structStmts)
 import GCL.WP.Types (InfMode (..), PO (..), StructError, StructWarning (..))
@@ -203,8 +203,10 @@ loadConcreteFragment typeEnv idCount spec stmts = do
         fsGlobalProps = [] -- no global properties contained in stmts
       }
   where
+    -- Each statement is inferred from 'mkInference', so a spec with no
+    -- statements (such as one dug from @?@) keeps that counter.
     foldTIResult :: [(T.Stmt, Inference)] -> ([T.Stmt], Inference)
-    foldTIResult = second maximum . unzip
+    foldTIResult = second (foldr max mkInference) . unzip
 
 loadConcreteHoleFragment :: Env -> A.Type -> C.Expr -> (T.Expr -> Maybe HoleError) -> Inference -> Either Error (T.Subst, T.Expr, [Hole], Inference)
 loadConcreteHoleFragment typeEnv ty expr constraint state = do
