@@ -37,12 +37,14 @@ function state(proofExists = false) {
 // Map to model later sessions in one workspace.
 async function harness({ settings = {}, workspaceState = new Map() } = {}) {
   let update, closeDocument, changeActiveEditor, changeVisibleEditors;
-  let viewProvider;
+  let viewProvider, openError;
   const dom = { disabled: false, replacements: 0 };
   const views = [];
   const executed = [];
   const commandHandlers = new Map();
   const errors = [];
+  // What the extension wrote with console.error.
+  const logged = [];
   const disposable = { dispose() {} };
   const document = {
     uri: { fsPath: "test.gcl", scheme: "file" },
@@ -225,6 +227,7 @@ async function harness({ settings = {}, workspaceState = new Map() } = {}) {
         // Copy out of the vm realm so that deepEqual compares plain values.
         executed.push(JSON.parse(JSON.stringify([id, ...args])));
         if (id === "gcl.view.open") {
+          if (openError) throw openError;
           // VS Code shows the existing view, or resolves a new one.
           const view = views.find((v) => !v.disposed);
           if (view) view.visible = true;
@@ -260,7 +263,7 @@ async function harness({ settings = {}, workspaceState = new Map() } = {}) {
   vm.runInNewContext(source, {
     module,
     exports: module.exports,
-    console: { log() {} },
+    console: { log() {}, error: (...args) => logged.push(args.join(" ")) },
     require: (name) =>
       name === "vscode" ? vscode : name === "./client" ? client : require(name),
   });
@@ -293,6 +296,7 @@ async function harness({ settings = {}, workspaceState = new Map() } = {}) {
     document,
     editor,
     errors,
+    logged,
     window,
     textDocuments,
     writes,
@@ -340,6 +344,10 @@ async function harness({ settings = {}, workspaceState = new Map() } = {}) {
     },
     set focusError(value) {
       focusError = value;
+    },
+    // Makes gcl.view.open fail.
+    set openError(value) {
+      openError = value;
     },
     set editWait(value) {
       editWait = value;
@@ -1005,6 +1013,18 @@ test('with autoShow "never", GCL: Show Panel shows the state loaded meanwhile', 
   assert.equal(h.pageFile, "test.gcl");
   await h.proof();
   assert.equal(h.editCount, 1);
+});
+
+test("a failure to show the panel automatically is logged", async () => {
+  const h = await harness({
+    settings: { "gcl-vscode.panel.autoShow": "always" },
+  });
+  h.views[0].visible = false;
+  h.openError = new Error("no view");
+  h.activate("right.gcl");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.opens.length, 2);
+  assert.match(h.logged.join("\n"), /Failed to show the GCL panel: .*no view/);
 });
 
 test("a view resolved again shows the file it showed and handles clicks", async () => {
