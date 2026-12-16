@@ -160,6 +160,18 @@ export async function activate(context: vscode.ExtensionContext) {
   );
   context.subscriptions.push(activeEditorDisposable);
 
+  // Fill an empty panel when a GCL file comes into view without becoming
+  // active, e.g. when the tab in front of it in another group closes. A
+  // hidden view is filled too: VS Code does not resolve it again when shown.
+  const visibleEditorsDisposable = vscode.window.onDidChangeVisibleTextEditors(
+    () => {
+      if (gclView.shownFile !== undefined) return;
+      const filePath = visibleGclFile();
+      if (filePath) showFile(filePath);
+    },
+  );
+  context.subscriptions.push(visibleEditorsDisposable);
+
   const showPanelDisposable = vscode.commands.registerCommand(
     "gcl.showPanel",
     showPanel,

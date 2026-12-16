@@ -36,7 +36,8 @@ function state(proofExists = false) {
 // settings: configuration values by full key. workspaceState: pass the same
 // Map to model later sessions in one workspace.
 async function harness({ settings = {}, workspaceState = new Map() } = {}) {
-  let update, closeDocument, changeActiveEditor, viewProvider;
+  let update, closeDocument, changeActiveEditor, changeVisibleEditors;
+  let viewProvider;
   const dom = { disabled: false, replacements: 0 };
   const views = [];
   const executed = [];
@@ -172,6 +173,10 @@ async function harness({ settings = {}, workspaceState = new Map() } = {}) {
     },
     onDidChangeActiveTextEditor: (handler) => {
       changeActiveEditor = handler;
+      return disposable;
+    },
+    onDidChangeVisibleTextEditors: (handler) => {
+      changeVisibleEditors = handler;
       return disposable;
     },
     createOutputChannel: () => ({ ...disposable, appendLine() {} }),
@@ -314,6 +319,12 @@ async function harness({ settings = {}, workspaceState = new Map() } = {}) {
                 e.document.uri.scheme === "file",
             ) ?? addEditor(target, 1));
       changeActiveEditor(window.activeTextEditor);
+    },
+    // Like VS Code, change which editors are visible, e.g. when the tab in
+    // front of one closes, then fire the event. The active editor stays.
+    setVisibleEditors(...visible) {
+      window.visibleTextEditors = visible;
+      changeVisibleEditors(visible);
     },
     get html() {
       return html();
@@ -736,6 +747,36 @@ test("an empty panel shows an update only for a visible GCL file", async () => {
   assert.equal(h.pageFile, undefined);
   h.window.visibleTextEditors.push(h.editor); // Its group shows it now.
   await h.update(true);
+  assert.equal(h.pageFile, "test.gcl");
+});
+
+test("an empty panel shows a GCL file that comes into view, even while hidden", async () => {
+  const h = await harness();
+  const notes = h.addEditor("notes.txt", 1, { languageId: "plaintext" });
+  const right = h.addEditor("right.gcl", 2);
+  await h.update(true);
+  await h.update(true, otherState(), 1, "right.gcl"); // Stored only.
+  // test.gcl closes while right.gcl is behind another tab in its group.
+  h.activate(notes);
+  h.setVisibleEditors(notes);
+  h.close();
+  assert.match(h.html, /Open or switch to a GCL file/);
+  h.views[0].visible = false; // e.g. the Secondary Side Bar is closed.
+  // The tab in front of right.gcl closes; no editor becomes active.
+  h.setVisibleEditors(notes, right);
+  assert.equal(h.pageFile, "right.gcl");
+});
+
+test("a GCL file that comes into view does not replace the shown file", async () => {
+  const h = await harness();
+  const notes = h.addEditor("notes.txt", 1, { languageId: "plaintext" });
+  const right = h.addEditor("right.gcl", 2);
+  await h.update(true);
+  await h.update(true, otherState(), 1, "right.gcl"); // Stored only.
+  // notes.txt hides test.gcl in its group; the panel keeps test.gcl.
+  h.activate(notes);
+  h.setVisibleEditors(notes);
+  h.setVisibleEditors(notes, right);
   assert.equal(h.pageFile, "test.gcl");
 });
 
