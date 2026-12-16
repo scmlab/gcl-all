@@ -6,59 +6,74 @@ import renderWarning from "./components/FileState/WarningSection";
 import renderSpecification from "./components/FileState/Specification";
 import renderHole from "./components/FileState/Hole";
 import renderGlobalProps from "./components/FileState/GlobalProp";
+import { WebviewMessage } from "./data/Webview";
 
-export class Welcome {
-  constructor() {}
-}
-
-export class GclPanel {
+// The GCL panel: a webview view in the Secondary Side Bar. VS Code owns its
+// lifecycle. It resolves the view when the view is first shown, disposes it
+// when the user removes it, and resolves a new one when it is shown again.
+// We remember what the panel shows and render it into whichever view exists.
+export class GclView implements vscode.WebviewViewProvider {
+  static readonly viewType = "gcl.view";
   static readonly titleLabel = "GCL";
-  panel: vscode.WebviewPanel;
-  cssUri: vscode.Uri;
-  jsUri: vscode.Uri;
-  // The file whose state the panel shows, if any.
+  private view: vscode.WebviewView | undefined;
+  private readonly cssPath: vscode.Uri;
+  private readonly jsPath: vscode.Uri;
+  // The file whose state the panel shows, or will show once VS Code
+  // resolves the view.
   shownFile: string | undefined;
 
-  constructor(context: vscode.ExtensionContext) {
-    this.panel = vscode.window.createWebviewPanel(
-      "gcl",
-      GclPanel.titleLabel,
-      { preserveFocus: true, viewColumn: vscode.ViewColumn.Two },
-      { enableScripts: true },
+  constructor(
+    context: vscode.ExtensionContext,
+    private readonly onMessage: (message: WebviewMessage) => unknown,
+    // Asked to fill a newly resolved view; it should call rerender.
+    private readonly onResolve: () => void,
+  ) {
+    this.cssPath = vscode.Uri.joinPath(
+      context.extensionUri,
+      "media",
+      "styles.css",
     );
+    this.jsPath = vscode.Uri.joinPath(context.extensionUri, "media", "main.js");
+  }
 
-    this.cssUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(context.extensionUri, "media", "styles.css"),
-    );
-    this.jsUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(context.extensionUri, "media", "main.js"),
-    );
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.view = view;
+    view.webview.options = { enableScripts: true };
+    const messageListener = view.webview.onDidReceiveMessage(this.onMessage);
+    view.onDidDispose(() => {
+      messageListener.dispose();
+      // A new view may already have been resolved in its place.
+      if (this.view === view) this.view = undefined;
+    });
+    view.webview.html = renderPlaceholder();
+    this.onResolve();
   }
-  show(html: string): void {
-    this.panel.webview.html = html;
+
+  // Whether the view is on screen.
+  get visible(): boolean {
+    return this.view?.visible ?? false;
   }
+
   rerender(filePath: string, clientState: ClientFileState): void {
     this.shownFile = filePath;
-    this.panel.webview.html = renderClientFileState(
+    if (!this.view) return; // Rendered by onResolve when VS Code resolves it.
+    const webview = this.view.webview;
+    webview.html = renderClientFileState(
       filePath,
       clientState,
-      this.panel.webview.cspSource,
-      this.cssUri,
-      this.jsUri,
+      webview.cspSource,
+      webview.asWebviewUri(this.cssPath),
+      webview.asWebviewUri(this.jsPath),
     );
-  }
-  // Show either the welcome page or sections (likely from the LSP server).
-  showLoading(extPath: string): void {
-    this.panel.webview.html = renderLoading(extPath);
   }
 }
 
-function renderLoading(extPath: string): string {
+function renderPlaceholder(): string {
   return /* html */ `
     <!DOCTYPE html>
     <html lang="en">
       <head>
-        <title>${GclPanel.titleLabel}</title>
+        <title>${GclView.titleLabel}</title>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <meta
@@ -67,10 +82,9 @@ function renderLoading(extPath: string): string {
         />
       </head>
       <body>
-        <h2 style="
-          color: var(--vscode-foreground);
-          background-color: var(--vscode-sideBar-background)
-        ">Loading</h2>
+        <p style="color: var(--vscode-descriptionForeground)">
+          No GCL file loaded yet.
+        </p>
       </body>
     </html>
   `;
@@ -95,7 +109,7 @@ function renderClientFileState(
     <!DOCTYPE html>
     <html lang="en">
       <head>
-        <title>${GclPanel.titleLabel}</title>
+        <title>${GclView.titleLabel}</title>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <meta

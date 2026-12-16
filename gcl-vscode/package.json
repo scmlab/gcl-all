@@ -10,7 +10,7 @@
     "url": "git+https://github.com/scmlab/gcl-all"
   },
   "engines": {
-    "vscode": "^1.85.0"
+    "vscode": "^1.106.0"
   },
   "categories": [
     "Other"
@@ -53,8 +53,31 @@
         "command": "gcl.debug",
         "title": "GCL Debug",
         "category": "GCL"
+      },
+      {
+        "command": "gcl.showPanel",
+        "title": "Show Panel",
+        "category": "GCL"
       }
     ],
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "gcl",
+          "title": "GCL",
+          "icon": "$(checklist)"
+        }
+      ]
+    },
+    "views": {
+      "gcl": [
+        {
+          "type": "webview",
+          "id": "gcl.view",
+          "name": "GCL"
+        }
+      ]
+    },
     "keybindings": [
       {
         "command": "gcl.reload",
@@ -111,6 +134,21 @@
             ],
             "default": "verbose",
             "description": "Traces the communication between VS Code and the GCL language server. The 'gcl-vscode' prefix matches the Language Client ID (which happens to be the same as the extension ID), enabling vscode-languageclient to automatically apply this setting without requiring manual code."
+          },
+          "gcl-vscode.panel.autoShow": {
+            "type": "string",
+            "enum": [
+              "once",
+              "always",
+              "never"
+            ],
+            "enumDescriptions": [
+              "Show the GCL panel in the Secondary Side Bar the first time a GCL file is active in a workspace. Afterwards VS Code keeps your layout.",
+              "Show the GCL panel whenever a GCL file is active or updated and the panel is not visible.",
+              "Never show the GCL panel automatically. Use GCL: Show Panel."
+            ],
+            "default": "once",
+            "description": "When to show the GCL panel in the Secondary Side Bar automatically."
           }
         }
       }
