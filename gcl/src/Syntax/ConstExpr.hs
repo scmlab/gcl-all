@@ -38,7 +38,10 @@ pickGlobals decls =
       case lookup name env of
         Just Const -> True
         Just Var -> False
-        Nothing -> error "should not happen"
+        -- Either undeclared, which the type checker reports later, or defined in
+        -- a definition block. A definition may depend on variables, so it is not
+        -- treated as a constant.
+        Nothing -> False
 
     -- Extracts both the assertion and those declared names
     extractAssertion :: Declaration -> Maybe Expr

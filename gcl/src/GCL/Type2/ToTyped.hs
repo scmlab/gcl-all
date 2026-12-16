@@ -59,17 +59,9 @@ collectDeclToEnv (A.VarDecl names ty _prop _range) = do
 
 validateType :: A.Type -> TIMonad ()
 validateType (A.TArray interval ty _) = validateInterval interval *> validateType ty
-validateType (A.TData name _) = findName name
+validateType ty@A.TData {} = void (typeToKind ty)
 validateType (A.TApp t1 t2 _) = validateType t1 *> validateType t2
 validateType _ = return ()
-
-findName :: Name -> TIMonad ()
-findName name = do
-  env <- ask
-  traceM $ show env
-  case Map.lookup name env of
-    Just _ -> return ()
-    Nothing -> throwError $ NotInScope name
 
 validateInterval :: A.Interval -> TIMonad ()
 validateInterval (A.Interval begin end _) = validateEndpoint begin >> validateEndpoint end
@@ -314,9 +306,9 @@ toTypedAssign names exprs range
                     Just (A.Forall _ ty) -> return ty
                     Nothing -> throwError $ NotInScope name
                   Right _ -> freshTVar
-                (_, exprTy, expr') <- infer expr
-                subst <- lift $ unify ty exprTy (maybeRangeOf lhs)
-                let expr'' = applySubstExpr subst expr'
+                (s1, exprTy, expr') <- infer expr
+                s2 <- lift $ unify ty exprTy (maybeRangeOf lhs)
+                let expr'' = applySubstExpr (s2 <> s1) expr'
                 return $ case lhs of
                   Left name ->
                     Left (name, expr'')

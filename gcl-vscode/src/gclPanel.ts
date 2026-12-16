@@ -16,6 +16,8 @@ export class GclPanel {
   panel: vscode.WebviewPanel;
   cssUri: vscode.Uri;
   jsUri: vscode.Uri;
+  // The file whose state the panel shows, if any.
+  shownFile: string | undefined;
 
   constructor(context: vscode.ExtensionContext) {
     this.panel = vscode.window.createWebviewPanel(
@@ -35,8 +37,10 @@ export class GclPanel {
   show(html: string): void {
     this.panel.webview.html = html;
   }
-  rerender(clientState: ClientFileState): void {
+  rerender(filePath: string, clientState: ClientFileState): void {
+    this.shownFile = filePath;
     this.panel.webview.html = renderClientFileState(
+      filePath,
       clientState,
       this.panel.webview.cspSource,
       this.cssUri,
@@ -72,7 +76,16 @@ function renderLoading(extPath: string): string {
   `;
 }
 
+function escapeAttribute(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
 function renderClientFileState(
+  filePath: string,
   clientState: ClientFileState,
   cspSource: string,
   cssUri: vscode.Uri,
@@ -92,7 +105,7 @@ function renderClientFileState(
 
         <link href="${cssUri}" rel="stylesheet">
       </head>
-      <body>
+      <body data-file-path="${escapeAttribute(filePath)}">
         ${clientState.errors.map(renderError).join("")}
         ${clientState.warnings.map(renderWarning).join("")}
         ${clientState.holes.map(renderHole).join("")}

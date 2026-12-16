@@ -1,5 +1,9 @@
 const vscode = acquireVsCodeApi();
 
+// The file this page shows. Every action names it, so a click is applied to
+// this file even if the panel has moved on to another file meanwhile.
+const filePath = document.body.dataset.filePath;
+
 /**
  * @type {EventListener}
  */
@@ -15,6 +19,7 @@ function handleReduce(event) {
 
   vscode.postMessage({
     action: "reduce",
+    filePath,
     ...(target
       ? { target: JSON.parse(target) }
       : { po: Number(expression.dataset.po) }),
@@ -40,6 +45,7 @@ function handleProof(event) {
 
   vscode.postMessage({
     action: "proof",
+    filePath,
     pred,
   });
 }

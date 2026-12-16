@@ -83,7 +83,7 @@ instance Collect () Highlighting AsName where
 -- Program
 
 instance Collect () Highlighting Program where
-  collect (Program as bs cs ds) = do
+  collect (Program as bs cs ds es) = do
     collect as
     collect bs
     collect cs

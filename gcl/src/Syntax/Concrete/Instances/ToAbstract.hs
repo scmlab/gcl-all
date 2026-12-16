@@ -64,14 +64,14 @@ instance ToAbstract Name Name where
 
 -- | Program
 instance ToAbstract Program A.Program where
-  toAbstract prog@(Program defns' decls' stmts' blocks') = do
+  toAbstract prog@(Program defns' decls' stmts' pragmas' proofs') = do
     -- (decls, defns) <- second concat . partitionEithers <$> mapM toAbstract ds
     defns <- concat <$> mapM toAbstract defns'
     decls <- mapM toAbstract decls'
     let (globProps, assertions) = ConstExpr.pickGlobals decls
     let pre = [A.Assert (A.conjunct assertions) Nothing | not (null assertions)]
     stmts <- toAbstract stmts'
-    blocks <- toAbstract blocks'
+    blocks <- toAbstract pragmas'
     return $ A.Program defns decls globProps (pre ++ stmts) blocks (maybeRangeOf prog)
 
 --------------------------------------------------------------------------------

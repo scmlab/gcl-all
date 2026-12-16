@@ -170,7 +170,7 @@ withLocalVars xs = local ext
 -- | Program
 
 instance ToAbstract Program A.Program where
-  toAbstract (Program defns decls stmts pragmas) = do
+  toAbstract (Program defns decls stmts pragmas _proofs) = do
 
       -- collect definitions
      let defs = allDefs defns

@@ -117,13 +117,19 @@ typeCheck' expr ty = do
 
 typeToKind :: A.Type -> TIMonad A.Type
 typeToKind A.TBase {} = return A.TType
-typeToKind A.TArray {} = return $ A.TType `typeToType` A.TType
+typeToKind (A.TArray _ elementType _) = do
+  elementKind <- typeToKind elementType
+  _ <- lift $ unify elementKind A.TType (maybeRangeOf elementType)
+  return A.TType
 typeToKind A.TTuple {} = undefined
 typeToKind (A.TOp (Arrow _)) = return $ A.TType `typeToType` A.TType `typeToType` A.TType
 typeToKind (A.TData name _) = do
   env <- ask
   case Map.lookup name env of
-    Just (A.Forall _ k) -> return k
+    -- Types and values share `env`, so the name may belong to a value.
+    Just (A.Forall _ k)
+      | isKind k -> return k
+      | otherwise -> throwError $ UndefinedType name
     Nothing -> throwError $ NotInScope name
 typeToKind (A.TVar _ _) = do
   return A.TType
@@ -142,6 +148,12 @@ typeToKind (A.TApp t1 t2 _) = do
     ty' -> do
       traceM $ show ty'
       error "unknown kind"
+
+-- | Whether a type is a kind, that is, built only from `TType` and arrows.
+isKind :: A.Type -> Bool
+isKind A.TType = True
+isKind (A.TApp (A.TApp (A.TOp (Arrow _)) k1 _) k2 _) = isKind k1 && isKind k2
+isKind _ = False
 
 -- we keep `T.Expr` to prevent repeating calculate the same expression
 infer :: A.Expr -> TIMonad (Subst, A.Type, T.Expr)
