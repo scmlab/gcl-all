@@ -135,21 +135,28 @@ export async function activate(context: vscode.ExtensionContext) {
   // Show the panel as gcl-vscode.panel.autoShow says. With "once" it is shown
   // the first time a GCL file is active in a workspace; afterwards VS Code
   // restores the user's layout, so hiding the panel sticks. No caller waits
-  // for it, so it logs its own failure.
+  // for it, so it logs its own failure, and a call made while another one
+  // runs returns at once.
+  let autoShowing = false;
   async function autoShowPanel() {
+    if (autoShowing) return;
+    autoShowing = true;
     try {
       const mode = vscode.workspace
         .getConfiguration("gcl-vscode")
         .get<string>("panel.autoShow", "once");
       if (mode === "never") return;
-      if (mode === "once") {
-        if (context.workspaceState.get(panelAutoShownKey)) return;
-        // Marked first: a call made while this one waits returns at once.
-        await context.workspaceState.update(panelAutoShownKey, true);
-      }
+      if (mode === "once" && context.workspaceState.get(panelAutoShownKey))
+        return;
       if (!gclView.visible) await showPanel();
+      // Marked only once the panel is shown: after a failure, the next GCL
+      // file tries again.
+      if (mode === "once")
+        await context.workspaceState.update(panelAutoShownKey, true);
     } catch (error) {
       console.error("Failed to show the GCL panel:", error);
+    } finally {
+      autoShowing = false;
     }
   }
   if (gclFileOf(vscode.window.activeTextEditor)) autoShowPanel();

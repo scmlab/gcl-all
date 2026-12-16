@@ -34,10 +34,15 @@ function state(proofExists = false) {
 }
 
 // settings: configuration values by full key. workspaceState: pass the same
-// Map to model later sessions in one workspace.
-async function harness({ settings = {}, workspaceState = new Map() } = {}) {
+// Map to model later sessions in one workspace. openError: gcl.view.open
+// fails with it from activation on.
+async function harness({
+  settings = {},
+  workspaceState = new Map(),
+  openError,
+} = {}) {
   let update, closeDocument, changeActiveEditor, changeVisibleEditors;
-  let viewProvider, openError;
+  let viewProvider, openWait;
   const dom = { disabled: false, replacements: 0 };
   const views = [];
   const executed = [];
@@ -228,6 +233,7 @@ async function harness({ settings = {}, workspaceState = new Map() } = {}) {
         executed.push(JSON.parse(JSON.stringify([id, ...args])));
         if (id === "gcl.view.open") {
           if (openError) throw openError;
+          if (openWait) await openWait;
           // VS Code shows the existing view, or resolves a new one.
           const view = views.find((v) => !v.disposed);
           if (view) view.visible = true;
@@ -348,6 +354,10 @@ async function harness({ settings = {}, workspaceState = new Map() } = {}) {
     // Makes gcl.view.open fail.
     set openError(value) {
       openError = value;
+    },
+    // Holds gcl.view.open back until it resolves.
+    set openWait(value) {
+      openWait = value;
     },
     set editWait(value) {
       editWait = value;
@@ -1015,16 +1025,36 @@ test('with autoShow "never", GCL: Show Panel shows the state loaded meanwhile', 
   assert.equal(h.editCount, 1);
 });
 
-test("a failure to show the panel automatically is logged", async () => {
+test("a failure to show the panel automatically is logged and tried again", async () => {
+  const workspaceState = new Map();
+  const h = await harness({ workspaceState, openError: new Error("no view") });
+  assert.equal(h.opens.length, 1);
+  assert.match(h.logged.join("\n"), /Failed to show the GCL panel: .*no view/);
+  h.openError = undefined;
+  h.activate("right.gcl"); // The next GCL file the user goes to.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.opens.length, 2);
+  assert.equal(h.views.length, 1);
+  const later = await harness({ workspaceState }); // A later session.
+  assert.deepEqual(later.opens, []);
+});
+
+test("the panel is not opened again while an automatic show is under way", async () => {
   const h = await harness({
     settings: { "gcl-vscode.panel.autoShow": "always" },
   });
-  h.views[0].visible = false;
-  h.openError = new Error("no view");
+  h.views[0].visible = false; // The user hides it.
+  let finish;
+  h.openWait = new Promise((resolve) => (finish = resolve));
   h.activate("right.gcl");
+  h.activate("test.gcl"); // Before VS Code has shown the panel.
+  assert.equal(h.opens.length, 2); // At activation, then for right.gcl.
+  finish();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(h.opens.length, 2);
-  assert.match(h.logged.join("\n"), /Failed to show the GCL panel: .*no view/);
+  assert.equal(h.views[0].visible, true);
+  h.views[0].visible = false;
+  h.activate("right.gcl"); // That show is done: the next one runs.
+  assert.equal(h.opens.length, 3);
 });
 
 test("a view resolved again shows the file it showed and handles clicks", async () => {
