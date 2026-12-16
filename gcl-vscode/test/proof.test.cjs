@@ -1040,6 +1040,16 @@ test("a view resolved again shows the file it showed and handles clicks", async 
   assert.equal(h.dom.disabled, true);
 });
 
+test("a new view gets its page in one write", async () => {
+  const h = await harness();
+  await h.update(true);
+  h.views[0].dispose(); // e.g. the user removes the view.
+  const replacements = h.dom.replacements;
+  h.resolveView();
+  assert.equal(h.pageFile, "test.gcl");
+  assert.equal(h.dom.replacements, replacements + 1); // No placeholder first.
+});
+
 test("a new view prefers the active editor's file", async () => {
   const h = await harness({
     settings: { "gcl-vscode.panel.autoShow": "never" },

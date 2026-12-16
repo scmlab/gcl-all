@@ -98,12 +98,13 @@ export async function activate(context: vscode.ExtensionContext) {
 
   const gclView = new GclView(context, handleWebviewMessage, () => {
     // A new view shows the active GCL file, else what it showed before, else
-    // another visible GCL file.
+    // another visible GCL file, else that there is none.
     const filePath =
       gclFileOf(vscode.window.activeTextEditor) ??
       gclView.shownFile ??
       visibleGclFile();
     if (filePath) showFile(filePath);
+    else gclView.clear();
   });
   // Registered before any await, so that a view VS Code restores at startup
   // finds its provider.

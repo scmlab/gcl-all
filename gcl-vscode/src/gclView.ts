@@ -26,7 +26,8 @@ export class GclView implements vscode.WebviewViewProvider {
   constructor(
     context: vscode.ExtensionContext,
     private readonly onMessage: (message: WebviewMessage) => unknown,
-    // Asked to fill a newly resolved view; it should call rerender.
+    // Asked to fill a newly resolved view, which has no HTML yet: it must call
+    // rerender, showPending or clear.
     private readonly onResolve: () => void,
   ) {
     this.cssPath = vscode.Uri.joinPath(
@@ -46,7 +47,6 @@ export class GclView implements vscode.WebviewViewProvider {
       // A new view may already have been resolved in its place.
       if (this.view === view) this.view = undefined;
     });
-    view.webview.html = renderPlaceholder(noFile);
     this.onResolve();
   }
 
