@@ -79,8 +79,17 @@ async function harness({ settings = {}, workspaceState = new Map() } = {}) {
   const requests = [];
   // scheme "git" makes a read-only copy, like the old side of a diff; first
   // puts it ahead of the other documents and editors.
-  function addEditor(fsPath, viewColumn, { scheme = "file", first } = {}) {
-    const doc = { ...document, uri: { fsPath, scheme }, version: 1 };
+  function addEditor(
+    fsPath,
+    viewColumn,
+    { scheme = "file", first, languageId = "gcl" } = {},
+  ) {
+    const doc = {
+      ...document,
+      uri: { fsPath, scheme },
+      languageId,
+      version: 1,
+    };
     const added = {
       document: doc,
       viewColumn,
@@ -615,6 +624,40 @@ test("a Proof in flight returns to its file when done", async () => {
   await proof;
   assert.deepEqual(h.writes, [["test.gcl", "x = 0"]]);
   assert.equal(h.pageFile, "test.gcl");
+});
+
+test("a GCL file without results yet shows a placeholder, not the last file", async () => {
+  const h = await harness();
+  await h.update(true);
+  h.activate("fresh.gcl");
+  assert.equal(h.pageFile, undefined); // No page actions to click.
+  assert.match(h.html, /Waiting for the results of fresh\.gcl/);
+  await h.update(false); // A late update for test.gcl does not come back.
+  assert.match(h.html, /Waiting for the results of fresh\.gcl/);
+  h.resolveView(); // A new view waits for it too.
+  assert.match(h.html, /Waiting for the results of fresh\.gcl/);
+  await h.update(true, state(), 1, "fresh.gcl");
+  assert.equal(h.pageFile, "fresh.gcl");
+  h.activate("a<b>.gcl");
+  assert.match(h.html, /results of a&lt;b&gt;\.gcl/);
+});
+
+test("a non-GCL editor keeps the last GCL file in the panel", async () => {
+  const h = await harness();
+  await h.update(true);
+  const notes = h.addEditor("notes.txt", 1, { languageId: "plaintext" });
+  h.activate(notes);
+  assert.equal(h.pageFile, "test.gcl");
+});
+
+test("a new view keeps waiting for the file it waited for", async () => {
+  const h = await harness();
+  await h.update(true);
+  h.activate("fresh.gcl");
+  const notes = h.addEditor("notes.txt", 1, { languageId: "plaintext" });
+  h.activate(notes);
+  h.resolveView();
+  assert.match(h.html, /Waiting for the results of fresh\.gcl/);
 });
 
 test("making another group's editor active shows its file", async () => {

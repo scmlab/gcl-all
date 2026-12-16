@@ -1,3 +1,4 @@
+import * as path from "path";
 import * as vscode from "vscode";
 import { ClientFileState } from "./data/FileState";
 import renderError from "./components/FileState/ErrorSection";
@@ -45,13 +46,23 @@ export class GclView implements vscode.WebviewViewProvider {
       // A new view may already have been resolved in its place.
       if (this.view === view) this.view = undefined;
     });
-    view.webview.html = renderPlaceholder();
+    view.webview.html = renderPlaceholder("No GCL file loaded yet.");
     this.onResolve();
   }
 
   // Whether the view is on screen.
   get visible(): boolean {
     return this.view?.visible ?? false;
+  }
+
+  // Name a file whose first results are on their way, rather than keep
+  // showing another file's obligations as if they were this file's.
+  showPending(filePath: string): void {
+    this.shownFile = filePath;
+    if (!this.view) return; // Rendered by onResolve when VS Code resolves it.
+    this.view.webview.html = renderPlaceholder(
+      `Waiting for the results of ${path.basename(filePath)}…`,
+    );
   }
 
   rerender(filePath: string, clientState: ClientFileState): void {
@@ -68,7 +79,7 @@ export class GclView implements vscode.WebviewViewProvider {
   }
 }
 
-function renderPlaceholder(): string {
+function renderPlaceholder(message: string): string {
   return /* html */ `
     <!DOCTYPE html>
     <html lang="en">
@@ -83,14 +94,14 @@ function renderPlaceholder(): string {
       </head>
       <body>
         <p style="color: var(--vscode-descriptionForeground)">
-          No GCL file loaded yet.
+          ${escapeHtml(message)}
         </p>
       </body>
     </html>
   `;
 }
 
-function escapeAttribute(value: string): string {
+function escapeHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
     .replace(/"/g, "&quot;")
@@ -119,7 +130,7 @@ function renderClientFileState(
 
         <link href="${cssUri}" rel="stylesheet">
       </head>
-      <body data-file-path="${escapeAttribute(filePath)}">
+      <body data-file-path="${escapeHtml(filePath)}">
         ${clientState.errors.map(renderError).join("")}
         ${clientState.warnings.map(renderWarning).join("")}
         ${clientState.holes.map(renderHole).join("")}

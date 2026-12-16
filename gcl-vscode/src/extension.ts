@@ -98,11 +98,9 @@ export async function activate(context: vscode.ExtensionContext) {
 
   const gclView = new GclView(context, handleWebviewMessage, () => {
     // A new view shows the active GCL file, else what it showed before.
-    const filePath = [
-      gclFileOf(vscode.window.activeTextEditor),
-      gclView.shownFile,
-    ].find((file) => file !== undefined && fileStateMap.has(file));
-    if (filePath) renderFileState(filePath);
+    const filePath =
+      gclFileOf(vscode.window.activeTextEditor) ?? gclView.shownFile;
+    if (filePath) showFile(filePath);
   });
   // Registered before any await, so that a view VS Code restores at startup
   // finds its provider.
@@ -113,6 +111,11 @@ export async function activate(context: vscode.ExtensionContext) {
     const state = fileStateMap.get(filePath);
     if (state)
       gclView.rerender(filePath, proofState.forDisplay(filePath, state));
+  }
+  // Show a file's results, or that they are on their way.
+  function showFile(filePath: string) {
+    if (fileStateMap.has(filePath)) renderFileState(filePath);
+    else gclView.showPending(filePath);
   }
   // Refresh the panel only if it still shows this file.
   function renderShownFile(filePath: string) {
@@ -148,7 +151,7 @@ export async function activate(context: vscode.ExtensionContext) {
     (editor) => {
       const filePath = gclFileOf(editor);
       if (!filePath) return;
-      renderFileState(filePath);
+      showFile(filePath);
       autoShowPanel();
     },
   );
