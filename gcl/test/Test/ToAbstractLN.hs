@@ -2,11 +2,14 @@
 
 module Test.ToAbstractLN (tests) where
 
+import Control.Monad (void)
 import Control.Monad.Except (runExcept)
 import Control.Monad.Reader (runReaderT)
 import Control.Monad.State (evalStateT)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Pretty.AbstractLN ()
+import qualified Prettyprinter as Pretty
 import qualified Syntax.AbstractLN as A
 import Syntax.Common (nameToText)
 import qualified Syntax.Common.BuiltInOp as B
@@ -141,8 +144,68 @@ tests =
         prog <- convert (Text.unlines ["con P, Q : Bool", "{ P ٭ Q }"])
         case A.prog prog of
           [A.Assert (A.App (A.App (A.Lit (A.Op op) _) _ _) _ _) _] -> op @?= B.SConj
-          other -> assertFailure ("unexpected shape: " ++ show other)
+          other -> assertFailure ("unexpected shape: " ++ show other),
+      testCase "definitions and nested guarded statements use four-space indentation" $ do
+        let input =
+              Text.unlines
+                [ "{:",
+                  "  value = 1",
+                  ":}",
+                  "do True ->",
+                  "  if True -> skip",
+                  "   | False ->",
+                  "     skip",
+                  "     abort",
+                  "  fi",
+                  "  skip",
+                  " | False ->",
+                  "   skip",
+                  "   abort",
+                  "od"
+                ]
+        formatted <- prettyRoundTrip input
+        let outputLines = Text.lines formatted
+            guardedLines = takeWhile (/= "-- Pragma") (dropWhile (/= "do True ->") outputLines)
+        assertBool "definition body is indented by four spaces" ("    value = 1" `elem` outputLines)
+        guardedLines
+          @?= [ "do True ->",
+                "    if True -> skip",
+                "        | False ->",
+                "            skip",
+                "            abort",
+                "    fi",
+                "    skip",
+                "    | False ->",
+                "        skip",
+                "        abort",
+                "od"
+              ],
+      testCase "wrapped quantifier binders are indented inside an assertion" $ do
+        let input = "{ ⟨ # firstIndex secondIndex thirdIndex fourthIndex fifthIndex sixthIndex seventhIndex eighthIndex : True : True ⟩ }"
+        formatted <- prettyRoundTrip input
+        assertBool "wrapped binder starts six spaces in" ("      secondIndex" `elem` Text.lines formatted),
+      testCase "comparison chains keep nested operands grouped" $ do
+        let assertions =
+              [ "{ a < b <= c }",
+                "{ (p = q) = r }",
+                "{ p = (q = r) }",
+                "{ (p = q) = (r = s) }",
+                "{ p = q = (r = s) }",
+                "{ (p && q) = r }",
+                "{ p = (q && r) }",
+                "{ a + 1 < b * 2 <= c }"
+              ]
+            input = Text.unlines (["var a, b, c : Int", "var p, q, r, s : Bool"] ++ assertions)
+        formatted <- prettyRoundTrip input
+        filter (Text.isPrefixOf "{ ") (Text.lines formatted) @?= assertions
     ]
+
+prettyRoundTrip :: Text -> IO Text
+prettyRoundTrip input = do
+  program <- convert input
+  let formatted = Text.pack (show (Pretty.pretty program))
+  void (convert formatted)
+  pure formatted
 
 convert :: Text -> IO A.Program
 convert src = do

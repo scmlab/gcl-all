@@ -24,6 +24,7 @@ module Render.Element
     punctuateAfterE,
     punctuateE,
     sepByCommaE,
+    inlinesToDocWith,
     -- HTML rendering
     inlinesToHtml,
   )
@@ -138,7 +139,16 @@ instance ToJSON Inlines where
   toJSON (Inlines xs) = toJSON xs
 
 instance Pretty Inlines where
-  pretty = Pretty.hcat . map pretty . insertSpaces . toList . unInlines
+  pretty = inlinesToDocWith Pretty.sep Pretty.vcat
+
+-- | Convert inlines with caller-supplied layouts for horizontal and vertical groups.
+inlinesToDocWith ::
+  ([Pretty.Doc ann] -> Pretty.Doc ann) ->
+  ([Pretty.Doc ann] -> Pretty.Doc ann) ->
+  Inlines ->
+  Pretty.Doc ann
+inlinesToDocWith horizontal vertical =
+  Pretty.hcat . map (inlineToDocWith horizontal vertical) . insertSpaces . toList . unInlines
 
 -- | insert space before and after inline code snippets
 insertSpaces :: [Inline] -> [Inline]
@@ -246,15 +256,25 @@ instance Show Inline where
   show = show . pretty
 
 instance Pretty Inline where
-  pretty (Icon _ _) = mempty
-  pretty (Text s _) = pretty s
-  pretty (Snpt s) = pretty s
-  pretty (Link _ xs _) = pretty xs
-  pretty (Redex _ xs) = pretty xs
-  pretty (Horz xs) = Pretty.sep (map pretty $ toList xs)
-  pretty (Vert xs) = Pretty.vcat (map pretty $ toList xs)
-  pretty (Parn x) = "(" <> pretty x <> ")"
-  pretty (PrHz xs) = "(" <> Pretty.hcat (map pretty $ toList xs) <> ")"
+  pretty = inlineToDocWith Pretty.sep Pretty.vcat
+
+inlineToDocWith ::
+  ([Pretty.Doc ann] -> Pretty.Doc ann) ->
+  ([Pretty.Doc ann] -> Pretty.Doc ann) ->
+  Inline ->
+  Pretty.Doc ann
+inlineToDocWith horizontal vertical inline = case inline of
+  Icon _ _ -> mempty
+  Text s _ -> pretty s
+  Snpt xs -> convert xs
+  Link _ xs _ -> convert xs
+  Redex _ xs -> convert xs
+  Horz xs -> horizontal (map convert xs)
+  Vert xs -> vertical (map convert xs)
+  Parn x -> "(" <> convert x <> ")"
+  PrHz xs -> "(" <> Pretty.hcat (map convert xs) <> ")"
+  where
+    convert = inlinesToDocWith horizontal vertical
 
 --------------------------------------------------------------------------------
 -- HTML rendering

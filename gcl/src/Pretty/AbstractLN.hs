@@ -6,6 +6,7 @@ module Pretty.AbstractLN where
 import qualified Data.Text as Text
 import Pretty.Common ()
 import Prettyprinter
+import Render.Element (Inlines, inlinesToDocWith)
 import Render.Syntax.AbstractLN ()
 import Render.Types
 import qualified Render.Types as LN
@@ -15,10 +16,22 @@ import Syntax.Common.Types (Name)
 import Syntax.Parser.Lexer (Tok (TokDispose))
 
 fromRenderLN :: (LN.Render a) => a -> Doc ann
-fromRenderLN x = pretty (LN.render x)
+fromRenderLN = inlinesToDocLN . LN.render
 
 fromRenderPrecLN :: (LN.Render a) => LN.PrecContext -> a -> Doc ann
-fromRenderPrecLN n x = pretty (LN.renderPrec n x)
+fromRenderPrecLN ctx = inlinesToDocLN . LN.renderPrec ctx
+
+inlinesToDocLN :: Inlines -> Doc ann
+inlinesToDocLN =
+  inlinesToDocWith
+    (align . nest indentationWidth . sep)
+    (align . concatWith (\a b -> a <> hardline <> b))
+
+indentationWidth :: Int
+indentationWidth = 4
+
+indent' :: Doc ann -> Doc ann
+indent' = indent indentationWidth
 
 class PrettyPrec a where
   prettyPrec :: PrecContext -> a -> Doc ann
@@ -37,7 +50,7 @@ instance Pretty Program where
         vars'',
         "-- Definitions",
         "{:",
-        indent 2 $
+        indent' $
           vsep
             [ "-- Types",
               typs',
@@ -98,8 +111,7 @@ instance Pretty Stmt where
   pretty (Assign xs _) =
     hsep (punctuate "," (map (either pretty pretty) lhs))
       <+> ":="
-      <+> hsep
-        (punctuate "," (map pretty rhs))
+      <+> hsep (punctuate "," (map pretty rhs))
     where
       (lhs, rhs) = unzip xs
   pretty (AAssign x i e _) =
@@ -119,17 +131,17 @@ instance Pretty Stmt where
       <+> "new ("
       <+> hsep (punctuate ", " (map pretty es))
       <+> ")"
-  pretty (HLookup x e _) = pretty x <+> ":=" <+> "*" <> pretty e
-  pretty (HMutate e1 e2 _) = "*" <> pretty e1 <+> ":=" <+> pretty e2
+  pretty (HLookup x e _) = pretty x <+> ":=" <+> ("*" <> pretty e)
+  pretty (HMutate e1 e2 _) = ("*" <> pretty e1) <+> ":=" <+> pretty e2
   pretty (Dispose e _) = pretty (show TokDispose) <+> pretty e
 
--- Inlines first GdCmd to opening, and renders remains GdCmds as individual guards on different lines.
+-- Put the first guard after the opening keyword and indent subsequent guards.
 prettyGuarded :: Doc ann -> Doc ann -> [GdCmd] -> Doc ann
-prettyGuarded opening closing [] = vsep [opening, closing]
+prettyGuarded opening closing [] = align (vsep [opening, closing])
 prettyGuarded opening closing (first : rest) =
-  vsep $
+  align . vsep $
     [opening <+> pretty first]
-      ++ map ((" |" <+>) . pretty) rest
+      ++ map (indent' . ("|" <+>) . pretty) rest
       ++ [closing]
 
 instance Pretty GdCmd where
@@ -140,12 +152,12 @@ instance Pretty GdCmd where
       [Do {}] -> body'
       [If {}] -> body'
       -- If contains only 1 stmt, then keep it on the same line with gaurd
-      [stmt] -> header <+> pretty stmt
+      [stmt] -> header <+> align (pretty stmt)
       -- Otherwise, make stmts on the net line to keep consistency
       _ -> body'
     where
       header = pretty guard <+> "->"
-      body' = header <> line <> indent 3 (vsep (map pretty body))
+      body' = header <> hardline <> indent' (vsep (map pretty body))
 
 -- | Literals
 instance Pretty Lit where
