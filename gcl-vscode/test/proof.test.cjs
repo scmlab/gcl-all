@@ -660,6 +660,29 @@ test("a new view keeps waiting for the file it waited for", async () => {
   assert.match(h.html, /Waiting for the results of fresh\.gcl/);
 });
 
+test("closing the shown file clears the panel", async () => {
+  const h = await harness();
+  await h.update(true);
+  // Its tab was the last editor.
+  h.window.activeTextEditor = undefined;
+  h.window.visibleTextEditors = [];
+  h.close();
+  assert.equal(h.pageFile, undefined); // The server no longer has its state.
+  assert.match(h.html, /No GCL file loaded yet/);
+  h.resolveView(); // A new view does not wait for it either.
+  assert.match(h.html, /No GCL file loaded yet/);
+});
+
+test("closing a file the panel does not show keeps the panel", async () => {
+  const h = await harness();
+  h.addEditor("right.gcl", 3);
+  await h.update(true);
+  await h.update(true, otherState(), 1, "right.gcl");
+  h.activate("right.gcl");
+  h.close(); // test.gcl
+  assert.equal(h.pageFile, "right.gcl");
+});
+
 test("making another group's editor active shows its file", async () => {
   const h = await harness();
   h.addEditor("right.gcl", 2);
@@ -743,7 +766,8 @@ test("a click for a file switched to another language is ignored", async () => {
   const filePath = h.pageFile;
   h.close(); // Switching the language closes the file for the server.
   h.document.languageId = "plaintext";
-  await h.proof();
+  // The panel is cleared, but clicks sent from the page before can arrive.
+  await h.send({ action: "proof", filePath, pred: "x = 0" });
   await h.send({ action: "reduce", filePath, po: 0, redex: [] });
   assert.equal(h.editCount, 0);
   assert.deepEqual(h.requests, []);
@@ -793,13 +817,16 @@ test("a git: copy of a file is not an active GCL file", async () => {
 test("results that arrive after a switch to another language are ignored", async () => {
   const h = await harness();
   await h.update(true);
-  const html = h.html;
   h.close(); // Switching the language closes the file for the server.
   h.document.languageId = "plaintext";
+  const html = h.html;
   await h.update(true, otherState()); // A reload that was under way.
   assert.equal(h.html, html);
   h.activate("test.gcl");
   assert.equal(h.html, html);
+  h.document.languageId = "gcl"; // Switching back opens it again.
+  h.activate("test.gcl");
+  assert.match(h.html, /Waiting for the results of test\.gcl/);
 });
 
 test("a page names a file whose path needs escaping", async () => {

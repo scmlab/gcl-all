@@ -168,8 +168,11 @@ export async function activate(context: vscode.ExtensionContext) {
       // Closing a git: copy of a file, such as the old side of a diff, leaves
       // the file open.
       if (!isGclFile(document)) return;
-      fileStateMap.delete(document.uri.fsPath);
-      proofState.forget(document.uri.fsPath);
+      const filePath = document.uri.fsPath;
+      fileStateMap.delete(filePath);
+      proofState.forget(filePath);
+      // The server forgets it too: its page's actions would fail.
+      if (gclView.shownFile === filePath) gclView.clear();
     },
   );
   context.subscriptions.push(closeDocDisposable);

@@ -46,13 +46,20 @@ export class GclView implements vscode.WebviewViewProvider {
       // A new view may already have been resolved in its place.
       if (this.view === view) this.view = undefined;
     });
-    view.webview.html = renderPlaceholder("No GCL file loaded yet.");
+    view.webview.html = renderPlaceholder(noFile);
     this.onResolve();
   }
 
   // Whether the view is on screen.
   get visible(): boolean {
     return this.view?.visible ?? false;
+  }
+
+  // Show no file, e.g. after the shown one is closed and the server has
+  // forgotten it, so that its actions are no longer offered.
+  clear(): void {
+    this.shownFile = undefined;
+    if (this.view) this.view.webview.html = renderPlaceholder(noFile);
   }
 
   // Name a file whose first results are on their way, rather than keep
@@ -78,6 +85,8 @@ export class GclView implements vscode.WebviewViewProvider {
     );
   }
 }
+
+const noFile = "No GCL file loaded yet.";
 
 function renderPlaceholder(message: string): string {
   return /* html */ `
