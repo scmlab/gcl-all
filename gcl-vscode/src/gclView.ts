@@ -86,7 +86,7 @@ export class GclView implements vscode.WebviewViewProvider {
   }
 }
 
-const noFile = "No GCL file loaded yet.";
+const noFile = "Open or switch to a GCL file to see its results.";
 
 function renderPlaceholder(message: string): string {
   return /* html */ `

@@ -97,9 +97,12 @@ export async function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(inlayHintsDisposable);
 
   const gclView = new GclView(context, handleWebviewMessage, () => {
-    // A new view shows the active GCL file, else what it showed before.
+    // A new view shows the active GCL file, else what it showed before, else
+    // another visible GCL file.
     const filePath =
-      gclFileOf(vscode.window.activeTextEditor) ?? gclView.shownFile;
+      gclFileOf(vscode.window.activeTextEditor) ??
+      gclView.shownFile ??
+      visibleGclFile();
     if (filePath) showFile(filePath);
   });
   // Registered before any await, so that a view VS Code restores at startup
@@ -171,8 +174,15 @@ export async function activate(context: vscode.ExtensionContext) {
       const filePath = document.uri.fsPath;
       fileStateMap.delete(filePath);
       proofState.forget(filePath);
-      // The server forgets it too: its page's actions would fail.
-      if (gclView.shownFile === filePath) gclView.clear();
+      // The server forgets it too: its page's actions would fail. Show
+      // another visible GCL file instead, if there is one. Skip the closed
+      // file itself: VS Code closes a document whose language changes while
+      // its editor stays open.
+      if (gclView.shownFile === filePath) {
+        const next = visibleGclFile(filePath);
+        if (next) showFile(next);
+        else gclView.clear();
+      }
     },
   );
   context.subscriptions.push(closeDocDisposable);
@@ -284,11 +294,15 @@ export async function activate(context: vscode.ExtensionContext) {
         proofState.loaded(filePath, loadDocumentVersion);
       }
       // Show the active editor's file, or refresh the file already shown
-      // (e.g. after a reduce while a non-GCL editor is active). A late update
-      // for any other file is kept in fileStateMap, and shown once its editor
-      // is active.
+      // (e.g. after a reduce while a non-GCL editor is active), or fill an
+      // empty panel with a visible file. A late update for any other file is
+      // kept in fileStateMap, and shown once its editor is active.
       const active = vscode.window.activeTextEditor?.document === document;
-      if (active || gclView.shownFile === filePath) {
+      const visible = vscode.window.visibleTextEditors.some(
+        (editor) => editor.document === document,
+      );
+      const shown = gclView.shownFile;
+      if (active || shown === filePath || (shown === undefined && visible)) {
         renderFileState(filePath);
       }
       if (active) autoShowPanel();
@@ -365,6 +379,13 @@ function gclFileOf(editor: vscode.TextEditor | undefined): string | undefined {
   return editor && isGclFile(editor.document)
     ? editor.document.uri.fsPath
     : undefined;
+}
+
+// The GCL file of a visible editor, the active one first, other than except.
+function visibleGclFile(except?: string): string | undefined {
+  return [vscode.window.activeTextEditor, ...vscode.window.visibleTextEditors]
+    .map(gclFileOf)
+    .find((filePath) => filePath !== undefined && filePath !== except);
 }
 
 // A visible editor of the document. A hidden document (e.g. behind another

@@ -668,9 +668,75 @@ test("closing the shown file clears the panel", async () => {
   h.window.visibleTextEditors = [];
   h.close();
   assert.equal(h.pageFile, undefined); // The server no longer has its state.
-  assert.match(h.html, /No GCL file loaded yet/);
+  assert.match(h.html, /Open or switch to a GCL file/);
   h.resolveView(); // A new view does not wait for it either.
-  assert.match(h.html, /No GCL file loaded yet/);
+  assert.match(h.html, /Open or switch to a GCL file/);
+});
+
+test("closing the shown file shows another visible GCL file", async () => {
+  const h = await harness();
+  const right = h.addEditor("right.gcl", 2);
+  const notes = h.addEditor("notes.txt", 3, { languageId: "plaintext" });
+  await h.update(true);
+  await h.update(true, otherState(), 1, "right.gcl"); // Stored only.
+  // test.gcl's tab closes and notes.txt becomes active; right.gcl stays.
+  h.window.visibleTextEditors = [right, notes];
+  h.activate(notes);
+  h.close();
+  assert.equal(h.pageFile, "right.gcl");
+});
+
+test("closing the shown file prefers the editor that becomes active", async () => {
+  const h = await harness();
+  const left = h.addEditor("left.gcl", 2);
+  const next = h.addEditor("next.gcl", 1);
+  await h.update(true);
+  await h.update(true, otherState(), 1, "left.gcl"); // Stored only.
+  await h.update(true, state(), 1, "next.gcl"); // Stored only.
+  // test.gcl's tab closes and next.gcl, behind it, becomes active. VS Code
+  // reports the close first, with the new active editor already in place.
+  h.window.visibleTextEditors = [left, next];
+  h.window.activeTextEditor = next;
+  h.close();
+  assert.equal(h.pageFile, "next.gcl");
+});
+
+test("a file whose language changes away is not waited for", async () => {
+  const h = await harness();
+  await h.update(true);
+  // VS Code closes a document whose language changes; its editor stays.
+  h.close();
+  assert.equal(h.pageFile, undefined);
+  assert.match(h.html, /Open or switch to a GCL file/);
+});
+
+test("a new view with nothing to show shows a visible GCL file", async () => {
+  const h = await harness({
+    settings: { "gcl-vscode.panel.autoShow": "never" },
+  });
+  // At startup notes.txt is active and test.gcl is visible in another group.
+  h.window.activeTextEditor = h.addEditor("notes.txt", 2, {
+    languageId: "plaintext",
+  });
+  h.resolveView(); // VS Code restores the view before any results arrive.
+  assert.match(h.html, /Waiting for the results of test\.gcl/);
+  await h.update(true);
+  assert.equal(h.pageFile, "test.gcl");
+});
+
+test("an empty panel shows an update only for a visible GCL file", async () => {
+  const h = await harness({
+    settings: { "gcl-vscode.panel.autoShow": "never" },
+  });
+  const notes = h.addEditor("notes.txt", 2, { languageId: "plaintext" });
+  h.window.activeTextEditor = notes;
+  h.window.visibleTextEditors = [notes]; // test.gcl is a background tab.
+  h.resolveView();
+  await h.update(true);
+  assert.equal(h.pageFile, undefined);
+  h.window.visibleTextEditors.push(h.editor); // Its group shows it now.
+  await h.update(true);
+  assert.equal(h.pageFile, "test.gcl");
 });
 
 test("closing a file the panel does not show keeps the panel", async () => {
