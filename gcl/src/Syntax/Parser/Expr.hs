@@ -204,14 +204,25 @@ expression = do
         ]
         <?> "quantifier operator"
 
+-- | The arguments of a constructor are atomic patterns, so
+-- @Node Leaf 0 Leaf@ is @Node@ applied to @Leaf@, @0@ and @Leaf@.
 pattern' :: Parser Pattern
 pattern' =
+  choice
+    [ PattConstructor <$> upper <*> many atomicPattern,
+      atomicPattern
+    ]
+
+-- | A pattern that can be an argument without parentheses. A constructor that
+-- has arguments is atomic only inside parentheses.
+atomicPattern :: Parser Pattern
+atomicPattern =
   choice
     [ PattLit <$> literal,
       PattParen <$> tokenParenOpen <*> pattern' <*> tokenParenClose,
       PattWildcard <$> tokenUnderscore,
       PattBinder <$> lower,
-      PattConstructor <$> upper <*> many pattern'
+      (`PattConstructor` []) <$> upper
     ]
 
 hole :: Parser Hole

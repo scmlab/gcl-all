@@ -49,10 +49,12 @@ library
       Hack
       Pretty
       Pretty.Abstract
+      Pretty.AbstractLN
       Pretty.Common
       Pretty.Concrete
       Pretty.Error
       Pretty.Predicate
+      Pretty.TestLN
       Pretty.Typed
       Pretty.Util
       Pretty.Variadic
@@ -62,8 +64,11 @@ library
       Render.Error
       Render.Predicate
       Render.Syntax.Abstract
+      Render.Syntax.AbstractLN
       Render.Syntax.Common
+      Render.Syntax.Common.BuiltInOp
       Render.Syntax.Typed
+      Render.Types
       Server
       Server.Config
       Server.FileState
@@ -99,13 +104,23 @@ library
       Syntax.Abstract.Operator
       Syntax.Abstract.Types
       Syntax.Abstract.Util
+      Syntax.AbstractLN
+      Syntax.AbstractLN.Instances.Free
+      Syntax.AbstractLN.Instances.Located
+      Syntax.AbstractLN.Operator
+      Syntax.AbstractLN.Scope
+      Syntax.AbstractLN.Type
+      Syntax.AbstractLN.Types
       Syntax.Common
+      Syntax.Common.BuiltInOp
       Syntax.Common.Instances.Json
       Syntax.Common.Instances.Located
       Syntax.Common.Types
       Syntax.Concrete
+      Syntax.Concrete.Instances.Free
       Syntax.Concrete.Instances.Located
       Syntax.Concrete.Instances.ToAbstract
+      Syntax.Concrete.Instances.ToAbstractLN
       Syntax.Concrete.Types
       Syntax.ConstExpr
       Syntax.Parser
@@ -220,6 +235,7 @@ test-suite gcl-test
       Test.SrcLoc
       Test.Subst2
       Test.Subst2Property
+      Test.ToAbstractLN
       Test.Type
       Test.Util
       Paths_gcl

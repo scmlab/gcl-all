@@ -9,7 +9,8 @@ import Pretty
     toText,
   )
 import Prettyprinter (Pretty)
-import Syntax.Concrete.Types (Program (..), ProofLit (..))
+import Syntax.Common.Types (nameToText)
+import Syntax.Concrete.Types (Definition (..), Pattern (..), Program (..), ProofLit (..))
 import Syntax.Parser (Parser)
 import qualified Syntax.Parser as Parser
 import qualified Syntax.Parser.Definition as Parser
@@ -207,10 +208,25 @@ pattern' =
       testCase "pattern (constructor)" $ run "Just (Just a)",
       testCase "pattern (parenthesis 1)" $ run "(_)",
       testCase "pattern (parenthesis 2)" $ run "(a)",
-      testCase "pattern (parenthesis 3)" $ run "(Just (Just a))"
+      testCase "pattern (parenthesis 3)" $ run "(Just (Just a))",
+      testCase "pattern (constructor arguments are atomic)" $
+        case Parser.scanAndParse Parser.pattern' "<test>" "Node Leaf 0 Leaf" of
+          Right patt -> patternShape patt @?= "Node [Leaf] [literal] [Leaf]"
+          Left err -> assertFailure ("parse error: " <> show err)
     ]
   where
     run = parserIso Parser.pattern'
+
+-- | A pattern without ranges and parentheses, with each constructor argument
+-- in brackets: @Node Leaf 0 Leaf@ gives @Node [Leaf] [literal] [Leaf]@.
+patternShape :: Pattern -> Text
+patternShape patt = case patt of
+  PattLit _ -> "literal"
+  PattParen _ inner _ -> patternShape inner
+  PattBinder name -> nameToText name
+  PattWildcard _ -> "_"
+  PattConstructor name args ->
+    Text.unwords (nameToText name : map (\arg -> "[" <> patternShape arg <> "]") args)
 
 --------------------------------------------------------------------------------
 
@@ -262,10 +278,20 @@ definition =
           "data A = B\n\
           \       | C\n",
       testCase "type definition 3" $ run "data List a = Nil | Con a",
-      testCase "type definition 4" $ run "data List a = Node \n  (List a)"
+      testCase "type definition 4" $ run "data List a = Node \n  (List a)",
+      testCase "function definition with wildcard and literal parameters" $ run "f _ 0 = 0",
+      testCase "function definition parameters are atomic patterns" $
+        lhs "f Leaf (Node Leaf 0 r) _ = 0" ("f", ["Leaf", "Node [Leaf] [literal] [r]", "_"]),
+      testCase "function definition with the function in parentheses" $
+        lhs "((f) x) y = 0" ("f", ["x", "y"])
     ]
   where
     run = parserIso Parser.definition
+    lhs raw expected =
+      case Parser.scanAndParse Parser.definition "<test>" raw of
+        Right (ValDefn name params _ _) ->
+          (nameToText name, map patternShape params) @?= expected
+        other -> assertFailure ("expected a function definition, got: " <> show other)
 
 definitionBlock :: TestTree
 definitionBlock =
@@ -398,6 +424,8 @@ statement =
       testCase "skip" $ run "skip",
       testCase "assignment" $ run "x := 0",
       testCase "assignment (parallel)" $ run "x   , y  := 0    ,    1",
+      testCase "assignment (uppercase)" $ run "X := 0",
+      testCase "assignment (parallel, mixed case)" $ run "x, Y := 0, 1",
       testCase "array assignment" $ run "x[i] := e",
       testCase "assertion" $ run "{ \n True   }",
       testCase "loop invariant" $ run "{ True ,     bnd      : a  }",
@@ -413,7 +441,9 @@ statement =
       testCase "alloc 1" $ run "p := new(e1)",
       testCase "alloc 2" $ run "p := new(e1, e2)",
       testCase "alloc 3" $ run "p := new(e1, e2, e3)",
+      testCase "alloc (uppercase)" $ run "P := new(e1)",
       testCase "hlookup" $ run "x := *e",
+      testCase "hlookup (uppercase)" $ run "X := *e",
       testCase "hmutate" $ run "*e1 := e2",
       testCase "dispose" $ run "dispose e",
       testCase "block empty 1" $ run "|[]|",
@@ -435,7 +465,11 @@ parseError :: TestTree
 parseError =
   testGroup
     "Parse error"
-    [ testCase "variable keyword collision" $
+    [ testCase "variable applied to an argument in a parameter pattern" $
+        runDefinition
+          "f (y z) = 0"
+          "Parse Error 1:6-7 unexpected 'z'\nexpecting closing parenthesis\n",
+      testCase "variable keyword collision" $
         runDeclaration
           "var if : Int"
           "Parse Error 1:5-7 unexpected 'if'\nexpecting identifier\n"
@@ -447,6 +481,7 @@ parseError =
     ]
   where
     runDeclaration = parserCompare Parser.declaration
+    runDefinition = parserCompare Parser.definition
 
 -- runType        = parserCompare pType
 -- runExpr = parserCompare Parser.expression
