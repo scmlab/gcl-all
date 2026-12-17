@@ -13,6 +13,7 @@ import { GclPanel } from "./gclPanel";
 import { IHole, ISpecification, ClientFileState } from "./data/FileState";
 import path from "path";
 import { WebviewMessage } from "./data/Webview";
+import { ProofState } from "./proofState";
 
 export async function activate(context: vscode.ExtensionContext) {
   console.log("activating gcl-vscode");
@@ -20,6 +21,7 @@ export async function activate(context: vscode.ExtensionContext) {
   // Persists for the extension lifetime (activate is called once per session).
   // Keyed by filePath; entries are added/updated on gcl/update notifications.
   const fileStateMap = new Map<string, ClientFileState>();
+  const proofState = new ProofState();
 
   // Displays pre- and post- conditions as inline hints around specs
   // TODO: Fully display long inlay hints.
@@ -92,6 +94,16 @@ export async function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(inlayHintsDisposable);
 
   const gclPanel = new GclPanel(context);
+  function renderFileState(filePath: string) {
+    const state = fileStateMap.get(filePath);
+    if (state)
+      gclPanel.rerender(filePath, proofState.forDisplay(filePath, state));
+  }
+  // Refresh the panel only if it still shows this file.
+  function renderShownFile(filePath: string) {
+    if (gclPanel.shownFile === filePath) renderFileState(filePath);
+  }
+
   gclPanel.showLoading(context.extensionPath);
   // We prevent focusing on the panel instead of the text editor.
   vscode.commands.executeCommand("workbench.action.focusFirstEditorGroup");
@@ -104,9 +116,7 @@ export async function activate(context: vscode.ExtensionContext) {
       const isFileTab: boolean = "uri" in (changedTab.input as any);
       if (isFileTab) {
         const filePath = (changedTab.input as { uri: vscode.Uri }).uri.fsPath;
-        let clientState: ClientFileState | undefined =
-          fileStateMap.get(filePath);
-        if (clientState) gclPanel.rerender(clientState);
+        renderFileState(filePath);
       }
     },
   );
@@ -134,7 +144,11 @@ export async function activate(context: vscode.ExtensionContext) {
 
   const closeDocDisposable = vscode.workspace.onDidCloseTextDocument(
     (document) => {
+      // Closing a git: copy of a file, such as the old side of a diff, leaves
+      // the file open.
+      if (!isGclFile(document)) return;
       fileStateMap.delete(document.uri.fsPath);
+      proofState.forget(document.uri.fsPath);
     },
   );
   context.subscriptions.push(closeDocDisposable);
@@ -200,12 +214,37 @@ export async function activate(context: vscode.ExtensionContext) {
 
   // notification gcl/update
   const updateNotificationHandlerDisposable = onFileStateNotification(
-    async ({ filePath, errors, holes, specs, pos, warnings, globalProps }) => {
+    async ({
+      filePath,
+      loadDocumentVersion,
+      errors,
+      holes,
+      specs,
+      pos,
+      warnings,
+      globalProps,
+    }) => {
       const timestamp = new Date().toLocaleString();
       outputChannel.appendLine(
         `[${timestamp}] Received update for ${filePath}:`,
       );
       outputChannel.appendLine(JSON.stringify({ specs }, null, 2));
+
+      // Closing a file, or switching it to another language, does not stop a
+      // load of it that is under way: its results can arrive afterwards, even
+      // after a reopen. They describe text that is gone. Kept, they would
+      // outlive the file, and their version would hide later insertions from
+      // ProofState.
+      const document = findGclDocument(filePath);
+      if (!document) return;
+      // A reopened document can count its versions from 1 again, e.g. when
+      // its file changed while it was closed: a load of a later version than
+      // it has came from before the close.
+      if (
+        loadDocumentVersion !== null &&
+        loadDocumentVersion > document.version
+      )
+        return;
 
       let newClientFileState: ClientFileState = {
         errors,
@@ -217,7 +256,10 @@ export async function activate(context: vscode.ExtensionContext) {
       };
 
       fileStateMap.set(filePath, newClientFileState);
-      gclPanel.rerender(newClientFileState);
+      if (errors.length === 0 && loadDocumentVersion !== null) {
+        proofState.loaded(filePath, loadDocumentVersion);
+      }
+      renderFileState(filePath);
       await updateInlayHints(newClientFileState);
 
       async function updateInlayHints(newClientFileState: ClientFileState) {
@@ -229,16 +271,47 @@ export async function activate(context: vscode.ExtensionContext) {
 
   gclPanel.panel.webview.onDidReceiveMessage(
     async (message: WebviewMessage) => {
+      // Act on the file of the page the message came from, not on whichever
+      // GCL editor looks current: that guess can be another file, such as
+      // the editor focused last or, once the panel has focus, the first
+      // visible one. Drop a click for a file that is no longer open as GCL:
+      // the server no longer has it.
+      const filePath = message.filePath;
+      const document = findGclDocument(filePath);
+      if (!document) return;
+
       switch (message.action) {
         case "reduce":
-          executeOnGclEditor(async (editor) => {
-            const filePath = editor?.document.uri.fsPath;
-            await sendRequest("gcl/reduce", { filePath, ...message });
-          });
+          await sendRequest("gcl/reduce", message);
           return;
-        case "proof":
-          executeOnGclEditor(insertProofBlock(message.pred));
+        case "proof": {
+          if (!proofState.begin(filePath, message.pred)) return;
+          renderShownFile(filePath);
+          let applied = false;
+          try {
+            const editor = await editorFor(document);
+            applied = await insertProofBlock(editor, message.pred);
+            if (applied) {
+              proofState.inserted(
+                filePath,
+                message.pred,
+                editor.document.version,
+              );
+              await vscode.window.showTextDocument(editor.document, {
+                viewColumn: editor.viewColumn,
+                preserveFocus: false,
+              });
+            } else {
+              proofState.cancel(filePath, message.pred);
+            }
+          } catch (error) {
+            if (!applied) proofState.cancel(filePath, message.pred);
+            vscode.window.showErrorMessage(`Proof action failed: ${error}`);
+          } finally {
+            renderShownFile(filePath);
+          }
           return;
+        }
       }
     },
     undefined,
@@ -246,24 +319,49 @@ export async function activate(context: vscode.ExtensionContext) {
   );
 }
 
-function insertProofBlock(pred: string) {
-  return async (editor: vscode.TextEditor) => {
-    const document = editor.document;
-    const lastLine = document.lineAt(document.lineCount - 1);
+// Whether the server checks this document: GCL in a file on disk. A git:
+// copy, such as the old side of a diff, has the same fsPath but is not the
+// file. Switching a file to another language closes it for the server.
+function isGclFile(document: vscode.TextDocument): boolean {
+  return document.uri.scheme === "file" && document.languageId === "gcl";
+}
 
-    const proofBlock = `\n{-#\n${pred}\n---\n\n#-}\n`;
+// The open document of the GCL file at this path, if any.
+function findGclDocument(filePath: string): vscode.TextDocument | undefined {
+  return vscode.workspace.textDocuments.find(
+    (doc) => isGclFile(doc) && doc.uri.fsPath === filePath,
+  );
+}
 
-    const applied = await editor.edit((builder) => {
-      builder.insert(lastLine.range.end, proofBlock);
-    });
+// A visible editor of the document. A hidden document (e.g. behind another
+// tab) is shown in the first editor group, which is usually not the panel's.
+async function editorFor(
+  document: vscode.TextDocument,
+): Promise<vscode.TextEditor> {
+  const visible = vscode.window.visibleTextEditors.find(
+    (editor) => editor.document === document,
+  );
+  return (
+    visible ??
+    vscode.window.showTextDocument(document, {
+      viewColumn: vscode.ViewColumn.One,
+      preserveFocus: true,
+    })
+  );
+}
 
-    if (applied) {
-      await vscode.window.showTextDocument(document, {
-        viewColumn: editor.viewColumn,
-        preserveFocus: false,
-      });
-    }
-  }
+async function insertProofBlock(
+  editor: vscode.TextEditor,
+  pred: string,
+): Promise<boolean> {
+  const document = editor.document;
+  const lastLine = document.lineAt(document.lineCount - 1);
+
+  const proofBlock = `\n{-#\n${pred}\n---\n\n#-}\n`;
+
+  return editor.edit((builder) => {
+    builder.insert(lastLine.range.end, proofBlock);
+  });
 }
 
 export async function deactivate() {

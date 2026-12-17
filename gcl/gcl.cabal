@@ -216,6 +216,7 @@ test-suite gcl-test
   main-is: Test.hs
   other-modules:
       Test.Config
+      Test.Dig
       Test.Move
       Test.OrigCoord
       Test.Parser
@@ -228,6 +229,9 @@ test-suite gcl-test
       Test.Render
       Test.ServerLineEndings
       Test.ServerReduce
+      Test.ServerRefine
+      Test.ServerUpdate
+      Test.SMT
       Test.SrcLoc
       Test.Subst2
       Test.Subst2Property

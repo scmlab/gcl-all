@@ -16,7 +16,7 @@ import GCL.Spec (Hole (..), HoleError, Spec (..))
 import GCL.Type2.Infer (typeCheck')
 import GCL.Type2.Subst (applySubst)
 import GCL.Type2.ToTyped (runToTyped)
-import GCL.Type2.Types (Env, Inference, runTI)
+import GCL.Type2.Types (Env, Inference, mkInference, runTI)
 import qualified GCL.Type2.Types as T
 import GCL.WP (collectTypedHole, runWP, structStmts)
 import GCL.WP.Types (InfMode (..), PO (..), StructError, StructWarning (..))
@@ -86,7 +86,7 @@ refine filePath cursor = do
                   let ers = prepareEdits (decomposeSpecEdits (specRange spec) innerEditsRel)
                       convertedErr = convertError ers err
                       newFs = fs {fsErrors = [convertedErr]}
-                  setAndSendFileState filePath newFs
+                  setAndSendFileState filePath Nothing newFs
                 Right fragmentFs -> do
                   sendEditTextsWithVersion filePath vfsVersion edits
                   logText "Refine: spec edit sent\n"
@@ -95,7 +95,7 @@ refine filePath cursor = do
                       newSource = applyEdits source edits
                       newFs = mergeFileState movedFs fragmentFs
                   newFs' <- evalSMTProofs newFs
-                  let pending = PendingEdit {expectedContent = newSource, pendingFileState = newFs'}
+                  let pending = PendingEdit {expectedContent = newSource, pendingFileState = newFs', pendingLoadDocumentVersion = Nothing}
                   setPendingEdit filePath pending
         Right (fs, source, vfsVersion, Right hole) -> do
           case refineHoleAndDig filePath hole source (fsTIState fs) of
@@ -109,7 +109,7 @@ refine filePath cursor = do
                       ers = prepareEdits (decomposeHoleEdits (holeRange hole) origContent innerEditsRel)
                       convertedErr = convertError ers err
                       newFs = fs {fsErrors = [convertedErr]}
-                  setAndSendFileState filePath newFs
+                  setAndSendFileState filePath Nothing newFs
                 Right (subst, typedExpr, holes, state) -> do
                   sendEditTextsWithVersion filePath vfsVersion edits
                   logText "Refine: hole edit sent\n"
@@ -128,7 +128,7 @@ refine filePath cursor = do
                           }
                       newFs' = updateHoleExprs hole typedExpr holeMapping newFs
                   newFs'' <- evalSMTProofs newFs'
-                  let pending = PendingEdit {expectedContent = newSource, pendingFileState = newFs''}
+                  let pending = PendingEdit {expectedContent = newSource, pendingFileState = newFs'', pendingLoadDocumentVersion = Nothing}
                   setPendingEdit filePath pending
   where
     splitAtFirst :: (Eq a) => a -> [a] -> ([a], [a])
@@ -203,8 +203,10 @@ loadConcreteFragment typeEnv idCount spec stmts = do
         fsGlobalProps = [] -- no global properties contained in stmts
       }
   where
+    -- Each statement is inferred from 'mkInference', so a spec with no
+    -- statements (such as one dug from @?@) keeps that counter.
     foldTIResult :: [(T.Stmt, Inference)] -> ([T.Stmt], Inference)
-    foldTIResult = second maximum . unzip
+    foldTIResult = second (foldr max mkInference) . unzip
 
 loadConcreteHoleFragment :: Env -> A.Type -> C.Expr -> (T.Expr -> Maybe HoleError) -> Inference -> Either Error (T.Subst, T.Expr, [Hole], Inference)
 loadConcreteHoleFragment typeEnv ty expr constraint state = do

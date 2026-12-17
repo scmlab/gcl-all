@@ -63,7 +63,8 @@ expression = do
         [ InfixL $ arithOp Max TokMax,
           InfixL $ arithOp Min TokMin
         ],
-        [ InfixN $ arithOp PointsTo TokPointsTo
+        [ InfixN $ arithOp PointsTo TokPointsTo,
+          InfixN $ arithOp PointsTo TokPointsToU
         ],
         -- =
         [ InfixL $ chainOp EQ TokEQ,
@@ -203,14 +204,25 @@ expression = do
         ]
         <?> "quantifier operator"
 
+-- | The arguments of a constructor are atomic patterns, so
+-- @Node Leaf 0 Leaf@ is @Node@ applied to @Leaf@, @0@ and @Leaf@.
 pattern' :: Parser Pattern
 pattern' =
+  choice
+    [ PattConstructor <$> upper <*> many atomicPattern,
+      atomicPattern
+    ]
+
+-- | A pattern that can be an argument without parentheses. A constructor that
+-- has arguments is atomic only inside parentheses.
+atomicPattern :: Parser Pattern
+atomicPattern =
   choice
     [ PattLit <$> literal,
       PattParen <$> tokenParenOpen <*> pattern' <*> tokenParenClose,
       PattWildcard <$> tokenUnderscore,
       PattBinder <$> lower,
-      PattConstructor <$> upper <*> many pattern'
+      (`PattConstructor` []) <$> upper
     ]
 
 hole :: Parser Hole
@@ -238,7 +250,12 @@ type' = do
   makeExprParser term table <?> "type"
   where
     table :: [[Operator Parser Type]]
-    table = [[InfixL (return TApp)], [InfixR $ typeOp Arrow TokArrow]]
+    table =
+      [ [InfixL (return TApp)],
+        [ InfixR $ typeOp Arrow TokArrow,
+          InfixR $ typeOp Arrow TokArrowU
+        ]
+      ]
 
     typeOp :: (Maybe Range -> TypeOp) -> Tok -> Parser (Type -> Type -> Type)
     typeOp operator' tok = do

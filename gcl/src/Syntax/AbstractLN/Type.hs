@@ -54,7 +54,9 @@ tfname t = tvar (FName t)
 tbname :: Int -> Type
 tbname i = tvar (BName i)
 
-arr :: Type -> Type -> Type -- was: mkArrowType
+infixr 1 `arr`
+
+arr :: Type -> Type -> Type   -- was: mkArrowType
 arr t1 t2 = TApp (TApp tArrow t1 Nothing) t2 Nothing
 
 tforall :: [Text] -> Type -> Type
@@ -77,19 +79,26 @@ tuple (t : ts) = t `pair` tuple ts
 -- SCM: not sure that the use of arr makes sense here, but...
 builtinTypes :: [(TBuiltIn, Type)]
 builtinTypes =
-  [ (TInt, TType),
-    (TBool, TType),
-    (TChar, TType),
-    (TArrow, TType `arr` TType),
-    (TPair, TType `arr` TType `arr` TType)
-  ]
+ [ (TInt, TType)
+ , (TBool, TType)
+ , (TChar, TType)
+ , (TArray, TType `arr` TType)
+ , (TArrow, TType `arr` TType `arr` TType)
+ , (TPair, TType `arr` TType `arr` TType)
+ ]
+
 
 -- NOTE: i don't want to deal with template haskell right now
 -- but i want to catch incomplete patterns when i add new variants in
 
 instance Eq Type where
+  TLit b1 _ == TLit b2 _ = b1 == b2
+  TLit {} == _ = False
   TVar v1 _ == TVar v2 _ = v1 == v2
+  TVar {} == _ = False
   TApp t1 t2 _ == TApp t3 t4 _ = t1 == t3 && t2 == t4
+  TApp {} == _ = False
   TForall xs t1 _ == TForall ys t2 _ = length xs == length ys && t1 == t2
+  TForall {} == _ = False
   TType == TType = True
-  _ == _ = False
+  TType == _ = False

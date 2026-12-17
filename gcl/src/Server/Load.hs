@@ -55,7 +55,7 @@ load filePath = do
             Left parseErr -> do
               logTextLn "Load: parse error"
               let fs = emptyFileStateWithErrors [ParseError parseErr]
-              setAndSendFileState filePath fs
+              setAndSendFileState filePath (Just vfsVersion) fs
             Right (maybeDig, eitherFs) ->
               let fs = either (emptyFileStateWithErrors . pure) id eitherFs
                in case maybeDig of
@@ -65,10 +65,10 @@ load filePath = do
                         Right _ -> do
                           fs' <- evalSMTProofs fs
                           logText "Load: sending refresh\n"
-                          setAndSendFileStateWithRefresh filePath fs'
+                          setAndSendFileStateWithRefresh filePath (Just vfsVersion) fs'
                         Left _ -> do
                           logTextLn "Load: type/struct error"
-                          setAndSendFileState filePath fs
+                          setAndSendFileState filePath (Just vfsVersion) fs
                     Just (edits, newSource) ->
                       case eitherFs of
                         Left err -> do
@@ -76,7 +76,7 @@ load filePath = do
                           let ers = prepareEdits edits
                               convertedErr = convertError ers err
                               errFs = emptyFileStateWithErrors [convertedErr]
-                          setAndSendFileState filePath errFs
+                          setAndSendFileState filePath (Just vfsVersion) errFs
                         Right _ -> do
                           fs' <- evalSMTProofs fs
                           logText "Load: holes dug, sending edit\n"
@@ -86,7 +86,8 @@ load filePath = do
                             filePath
                             PendingEdit
                               { expectedContent = newSource,
-                                pendingFileState = fs'
+                                pendingFileState = fs',
+                                pendingLoadDocumentVersion = Just vfsVersion
                               }
       logText "Load: end\n"
 
@@ -104,12 +105,13 @@ loadAndDig filePath source = do
 
 -- | Pipeline from concrete AST: abstract → elaborate → sweep.
 loadConcrete :: C.Program -> Either Error FileState
-loadConcrete concrete = do
+loadConcrete concrete@(C.Program _ _ _ _ proofs') = do
   abstract@(A.Program _ _ _ _ pragmas _) <- first ParseError $ C.runAbstractTransform concrete
   abstract' <- first TypeError $ evalDependencyResolution abstract
   (elaborated@(T.Program _ _ globalProps _ _), state) <- first TypeError $ runToTyped abstract' mempty
   (pos, specs, holes, warnings, _redexes, idCount) <- first StructError $ WP.sweep elaborated
-  let proofs = getProofs pragmas
+  -- let proofs = getProofs pragmas
+  let proofs = map (\(C.ProofLit proof _ _) -> proof) proofs'
   let pos' = map (\po -> po {poProofExists = poStrippedPred po `elem` proofs}) pos
   return
     FileState
@@ -127,6 +129,7 @@ loadConcrete concrete = do
         fsGlobalProps = globalProps
       }
   where
+    getProofs :: [A.Pragma] -> [Text]
     getProofs = foldr (\(A.Proof p _) acc -> p : acc) []
 
 -- | Parse source, and if holes are found, dig them and re-parse.
@@ -213,7 +216,7 @@ instance (CollectHole a) => CollectHole (SepBy s a) where
   collectHole (Delim c _ cs) = collectHole c <> collectHole cs
 
 instance CollectHole C.Program where
-  collectHole (C.Program defns decls stmts _blocks) = collectHole defns <> collectHole decls <> collectHole stmts
+  collectHole (C.Program defns decls stmts _pragmas _proofs) = collectHole defns <> collectHole decls <> collectHole stmts
 
 instance CollectHole C.DefinitionBlock where
   collectHole (C.DefinitionBlock _ defs _) = collectHole defs
@@ -223,15 +226,42 @@ instance CollectHole C.Declaration where
   collectHole (C.VarDecl _ decl) = collectHole decl
 
 instance CollectHole C.DeclType where
-  collectHole (C.DeclType _ prop) = collectHole prop
+  collectHole (C.DeclType base prop) = collectHole base <> collectHole prop
+
+instance CollectHole C.DeclBase where
+  collectHole (C.DeclBase _ _ ty) = collectHole ty
 
 instance CollectHole C.DeclProp where
   collectHole (C.DeclProp _ expr _) = collectHole expr
 
 instance CollectHole C.Definition where
-  collectHole (C.TypeDefn {}) = mempty
-  collectHole (C.ValDefnSig {}) = mempty
+  collectHole (C.TypeDefn _ _ _ _ ctors) = collectHole ctors
+  collectHole (C.ValDefnSig base) = collectHole base
   collectHole (C.ValDefn _ _ _ expr) = collectHole expr
+
+instance CollectHole C.TypeDefnCtor where
+  collectHole (C.TypeDefnCtor _ tys) = collectHole tys
+
+-- | The endpoints of array intervals are the only expressions inside types.
+instance CollectHole C.Type where
+  collectHole (C.TParen _ ty _) = collectHole ty
+  collectHole (C.TBase {}) = mempty
+  collectHole (C.TArray _ interval _ ty) = collectHole interval <> collectHole ty
+  collectHole (C.TOp {}) = mempty
+  collectHole (C.TData {}) = mempty
+  collectHole (C.TApp a b) = collectHole a <> collectHole b
+  collectHole (C.TMetaVar {}) = mempty
+
+instance CollectHole C.Interval where
+  collectHole (C.Interval opening _ closing) = collectHole opening <> collectHole closing
+
+instance CollectHole C.EndpointOpen where
+  collectHole (C.IncludingOpening _ expr) = collectHole expr
+  collectHole (C.ExcludingOpening _ expr) = collectHole expr
+
+instance CollectHole C.EndpointClose where
+  collectHole (C.IncludingClosing expr _) = collectHole expr
+  collectHole (C.ExcludingClosing expr _) = collectHole expr
 
 instance CollectHole C.Stmt where
   collectHole (C.Skip {}) = mempty

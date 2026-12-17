@@ -1,11 +1,8 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE TupleSections #-}
 
 module Syntax.Parser.Definition where
 
-import Control.Monad.Combinators.Expr
-import qualified Data.Set as Set (singleton)
 import Syntax.Common hiding (Fixity (..))
 import Syntax.Concrete hiding (Op)
 import Syntax.Parser.Basics
@@ -35,12 +32,23 @@ definition = choice [try valDefnSig, typeDefn, valDefn]
     valDefnSig :: Parser Definition
     valDefnSig = ValDefnSig <$> declBase identifier
 
+    -- The parameters are atomic patterns, so @f Leaf x = 0@ has two parameters.
     valDefn :: Parser Definition
     valDefn = do
-      (ident, args) <- unwindLhs =<< lhsExpr
-      tEq <- tokenEQ
-      rhs <- expression
-      return (ValDefn ident args tEq rhs)
+      (name, params) <- functionLhs
+      ValDefn name params <$> tokenEQ <*> expression
+
+    -- As in Haskell, the function and some of its parameters may be in
+    -- parentheses: @(f x) y = …@.
+    functionLhs :: Parser (Name, [Pattern])
+    functionLhs = do
+      (name, params) <-
+        choice
+          [ tokenParenOpen *> functionLhs <* tokenParenClose,
+            (\name -> (name, [])) <$> identifier
+          ]
+      rest <- many atomicPattern
+      return (name, params ++ rest)
 
     -- `data T a1 a2 ... = C1 ai1 ai2 .. | C2 ... | ...`
     typeDefn :: Parser Definition
@@ -58,46 +66,6 @@ definition = choice [try valDefnSig, typeDefn, valDefn]
 
     sepByGuardBar :: Parser a -> Parser (SepBy "|" a)
     sepByGuardBar = sepBy' tokenGuardBar
-
-lhsExpr :: Parser Expr
-lhsExpr = makeExprParser term opTable <?> "lhs expression"
-  where
-    opTable = [[InfixL (return App)]]
-    term =
-      choice
-        [ Lit <$> literal,
-          Paren <$> tokenParenOpen <*> lhsExpr <*> tokenParenClose,
-          Var <$> lower,
-          Const <$> upper
-        ]
-        <?> "lhs term"
-
-unwindApp :: Expr -> [Expr]
-unwindApp = reverse . unwindApp'
-  where
-    unwindApp' (Paren _ e _) = unwindApp' e
-    unwindApp' (App e1 e2) = e2 : unwindApp' e1
-    unwindApp' e = [e]
-
-unwindLhs :: Expr -> Parser (Name, [Pattern])
-unwindLhs e = case unwindApp e of
-  (Var ident : es) -> (ident,) <$> mapM unwindPtn es
-  (Const ident : es) -> (ident,) <$> mapM unwindPtn es
-  _ -> failWithMsg "expecting identifier"
-
-unwindPtn :: Expr -> Parser Pattern
-unwindPtn e = case unwindApp e of
-  [Lit lit] -> return (PattLit lit)
-  (Lit _ : _) -> failWithMsg "literal applied to arguments"
-  [Var v] -> return (PattBinder v)
-  (Var _ : _) -> failWithMsg "pattern starting with a variable"
-  (Const con : args) ->
-    PattConstructor con <$> mapM unwindPtn args
-  _ -> failWithMsg "ill-formed pattern"
-
-failWithMsg :: (MonadParsec e s m) => String -> m a
-failWithMsg msg =
-  fancyFailure (Set.singleton (ErrorFail msg))
 
 definitionBlock :: Parser DefinitionBlock
 definitionBlock = DefinitionBlock <$> tokenDeclOpen <*> sepByAlignmentOrSemi definition <*> tokenDeclClose

@@ -19,7 +19,7 @@ instance (MaybeRanged a, MaybeRanged c) => MaybeRanged (a, b, c) where
 --------------------------------------------------------------------------------
 
 instance MaybeRanged Program where
-  maybeRangeOf (Program a b c d) = maybeRangeOf a <---> maybeRangeOf b <---> maybeRangeOf c <---> maybeRangeOf d
+  maybeRangeOf (Program a b c d e) = maybeRangeOf a <---> maybeRangeOf b <---> maybeRangeOf c <---> maybeRangeOf d <---> maybeRangeOf e
 
 instance MaybeRanged Definition where
   maybeRangeOf (TypeDefn tdata _ _ _ cons) = maybeRangeOf tdata <---> maybeRangeOf cons
@@ -137,3 +137,6 @@ instance MaybeRanged Hole where
 
 instance MaybeRanged Pragma where
   maybeRangeOf (Pragma l _ r) = maybeRangeOf l <---> maybeRangeOf r
+
+instance MaybeRanged ProofLit where
+  maybeRangeOf (ProofLit _ _ r) = Just r

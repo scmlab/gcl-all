@@ -13,8 +13,9 @@ import Control.Monad.Except (Except, throwError)
 import Control.Monad.Reader (ReaderT (..), local, reader)
 import Control.Monad.State
 import Data.Bitraversable (Bitraversable (bitraverse))
+import Data.Either (lefts)
 import Data.Foldable (Foldable (foldMap'))
-import Data.List (partition)
+import Data.List (nub, partition)
 import Data.Text (Text)
 import GCL.Common
 import GCL.Range (MaybeRanged (..), Range, maybeRangeOf, maybeSetRange, maybeSetRangeOf, rangeOf, (<--->))
@@ -49,36 +50,47 @@ instance (ToAbstract a b) => ToAbstract [a] [b] where
 
 type AbsM a = ReaderT ScopeEnv (StateT HoleCount (Except ScopeError)) a
 
-type ScopeEnv =
-  ( [Text], -- types
-    [Text], -- global identifiers in functional sections
-    Bool, -- allow lookup in the functional section?
-    [(Text, Int)] -- all the other identifiers
-  )
+type ScopeEnv = ([Text],        -- types
+                 [(Text, Int)], -- bound type variables
+                 [Text],        -- global identifiers in functional sections
+                 Bool,          -- allow lookup in the functional section?
+                 [(Text, Int)]) -- all the other identifiers
 
-types_in_scope :: ScopeEnv -> [Text]
-types_in_scope (ts, _, _, _) = ts
+types_in_scope  :: ScopeEnv -> [Text]
+types_in_scope (ts, _, _, _, _) = ts
+
+tvars_in_scope :: ScopeEnv -> [(Text, Int)]
+tvars_in_scope (_, tvs, _, _, _) = tvs
 
 vars_in_scope :: ScopeEnv -> [(Text, Int)]
-vars_in_scope (_, _, _, env) = env
+vars_in_scope (_, _, _, _, env) = env
 
-vars_in_ffrag :: ScopeEnv -> [Text]
-vars_in_ffrag (_, _, False, _) = []
-vars_in_ffrag (_, fs, True, _) = fs
+vars_in_ffrag  :: ScopeEnv -> [Text]
+vars_in_ffrag (_, _, _, False, _) = []
+vars_in_ffrag (_, _, fs, True, _) = fs
+
+all_vars_in_ffrag :: ScopeEnv -> [Text]  -- regardless of whether lookup is allowed
+all_vars_in_ffrag (_, _, fs, _, _) = fs
 
 type HoleCount = Int
 
-data ScopeError
-  = VarNotInScope Text (Maybe Range)
-  | TypeNotInScope Text (Maybe Range)
-  | DuplicatedIdentifiers Text [Maybe Range]
-  | ParAssignmentMismatch (Maybe Range)
-  deriving (Show)
+data ScopeError =
+        VarNotInScope Text (Maybe Range)
+      | SpecOnlyIdentifier Text (Maybe Range)  -- defined in {: :}, used outside specifications
+      | TypeNotInScope Text (Maybe Range)
+      | DuplicatedIdentifiers Text [Maybe Range]
+      | ClauseArityMismatch Text [Maybe Range]
+      | ParAssignmentMismatch (Maybe Range)
+      | AssignToConst Text (Maybe Range)
+    deriving Show
 
 --------------------------------------------------------------------------------
 
 lookupType :: Text -> AbsM Bool
 lookupType t = reader ((t `elem`) . types_in_scope)
+
+lookupTypeVar :: Text -> AbsM (Maybe Int)
+lookupTypeVar t = reader (lookup t . tvars_in_scope)
 
 lookupFVar :: Text -> AbsM Bool
 lookupFVar x = reader ((x `elem`) . vars_in_ffrag)
@@ -95,7 +107,9 @@ lookupOrRaise x l = do
       isGlobal <- lookupFVar x
       if isGlobal
         then return (A.FName x)
-        else throwError (VarNotInScope x l)
+        else do
+          specOnly <- reader ((x `elem`) . all_vars_in_ffrag)
+          throwError (if specOnly then SpecOnlyIdentifier x l else VarNotInScope x l)
 
 lookupTypeOrRaise :: Text -> Maybe Range -> AbsM ()
 lookupTypeOrRaise t l =
@@ -104,83 +118,113 @@ lookupTypeOrRaise t l =
       then return ()
       else throwError (TypeNotInScope t l)
 
+lookupTypeVarOrRaise :: Text -> Maybe Range -> AbsM A.Var
+lookupTypeVarOrRaise t l = do
+  bound <- lookupTypeVar t
+  case bound of
+    Just i -> return (A.BName i)   -- bound type variables shadow type names
+    Nothing -> do
+      isDefined <- lookupType t
+      if isDefined
+        then return (A.FName t)
+        else throwError (TypeNotInScope t l)
+
 inPureFragment :: AbsM a -> AbsM a
 inPureFragment = local setBit
-  where
-    setBit :: ScopeEnv -> ScopeEnv
-    setBit (ts, fs, _, vs) = (ts, fs, True, vs)
+  where setBit :: ScopeEnv -> ScopeEnv
+        setBit (ts, tvs, fs, _, vs) = (ts, tvs, fs, True, vs)
 
 withDefinedTypes :: [Text] -> AbsM a -> AbsM a
 withDefinedTypes ts = local ext
-  where
-    ext :: ScopeEnv -> ScopeEnv
-    ext (_, fs, b, vs) = (ts, fs, b, vs)
+  where ext :: ScopeEnv -> ScopeEnv
+        ext (_, tvs, fs, b, vs) = (ts, tvs, fs, b, vs)
 
 withDefinedVals :: [Text] -> AbsM a -> AbsM a
 withDefinedVals fs = local ext
-  where
-    ext :: ScopeEnv -> ScopeEnv
-    ext (ts, _, b, vs) = (ts, fs, b, vs)
+  where ext :: ScopeEnv -> ScopeEnv
+        ext (ts, tvs, _, b, vs) = (ts, tvs, fs, b, vs)
 
-withVars :: [Text] -> AbsM a -> AbsM a
-withVars vs = local ext
-  where
-    ext :: ScopeEnv -> ScopeEnv
-    ext (ts, fs, b, _) = (ts, fs, b, zip vs [0 ..])
+withTypeVars :: [Text] -> AbsM a -> AbsM a
+withTypeVars tvs = local ext
+  where ext :: ScopeEnv -> ScopeEnv
+        ext (ts, _, fs, b, vs) = (ts, zip tvs [0..], fs, b, vs)
+
+-- | Build a quantified type with the last binder at de Bruijn index 0.
+-- For example, converting @a -> b@ with binders @["a", "b"]@ gives
+-- @∀ a b. a -> b@.
+-- The body uses @BName 1@ for @a@ and @BName 0@ for @b@.
+-- The body is converted in a new type-variable scope containing only these
+-- names; outer type variables are not visible.
+withTypeForall :: [Text] -> AbsM A.Type -> AbsM A.Type
+withTypeForall names body =
+  A.tforall names <$> withTypeVars (reverse names) body
 
 withLocalVars :: [Text] -> AbsM a -> AbsM a
 withLocalVars xs = local ext
-  where
-    ext :: ScopeEnv -> ScopeEnv
-    ext (ts, fs, b, vs) = (ts, fs, b, zip (xs ++ map fst vs) [0 ..])
+  where ext :: ScopeEnv -> ScopeEnv
+        ext (ts, tvs, fs, b, vs) = (ts, tvs, fs, b, zip (xs ++ map fst vs) [0..])
+
 
 --------------------------------------------------------------------------------
 
 -- | Program
 instance ToAbstract Program A.Program where
-  toAbstract (Program defns decls stmts pragmas) = do
-    -- collect definitions
-    let (tdefs, vdefs) = processDefns (allDefs defns)
+  toAbstract (Program defns decls stmts pragmas _proofs) = do
 
-    let valNames = map (\(n, _, _) -> n) vdefs
-    let ts = allDefinedTypes tdefs
+      -- collect definitions
+     let defs = allDefs defns
+     let (tdefs, vdefs) = processDefns defs
 
-    withDefinedTypes
-      (map (nameToText . fst) ts)
-      ( do
-          -- collect data constructors
-          constrs <- collectAllConstrs tdefs
-          let cntrNames = map fst constrs
+     -- A definition without parameters has no pattern to choose a clause by,
+     -- so a second clause for it is a duplicate definition.
+     noDuplicates [n | ValDefn n [] _ _ <- defs]
 
-          -- collect declarations
-          let (consts, vars, ps) = processDecls decls
-          let (constNames, varNames) = (map fst consts, map fst vars)
-          let (glob, assertions) =
-                pickGlobalsC (map nameToText constNames) ps
+     -- All clauses of a definition must take the same number of parameters.
+     sameArity [(n, length ps) | ValDefn n ps _ _ <- defs]
 
-          noDuplicates (cntrNames ++ valNames ++ constNames ++ varNames)
+     let valNames = map (\(n,_,_) -> n) vdefs
+     let ts = allDefinedTypes tdefs
 
-          let pureVars = map nameToText (cntrNames ++ valNames)
-          let localVars = map nameToText (reverse (constNames ++ varNames))
-          withDefinedVals pureVars $
-            withLocalVars
-              localVars
-              ( do
-                  vdefsA <- inPureFragment (desugarDefns vdefs)
+     withDefinedTypes (map (nameToText . fst) ts) (do
 
-                  constsA <- zip constNames <$> mapM (toAbstract . snd) consts
-                  varsA <- zip varNames <$> mapM (toAbstract . snd) vars
-                  globA <- inPureFragment (toAbstract glob)
+       -- collect declarations
+       let (consts, vars, ps) = processDecls decls
+       let (constNames, varNames) = (map fst consts, map fst vars)
+       let (glob, assertions) =
+              pickGlobalsC (map nameToText constNames) ps
+       let localVars = map nameToText (reverse (constNames ++ varNames))
 
-                  assertionsA <- inPureFragment (toAbstract assertions)
-                  stmtsA <- toAbstract stmts
+       let cntrNames = [c | (_, _, ctors) <- tdefs, TypeDefnCtor c _ <- ctors]
+       let pureVars = map nameToText (cntrNames ++ valNames)
 
-                  pragmasA <- toAbstract pragmas
+       -- collect data constructors
+       -- Array interval endpoints in constructor fields are in the functional
+       -- fragment, so they see the same names as value definitions.
+       constrs <-
+         withDefinedVals pureVars $
+           withLocalVars localVars $
+             inPureFragment (collectAllConstrs tdefs)
 
-                  let pre = [A.Assert (A.conjunct assertionsA) Nothing | not (null assertions)]
-                  return (A.Program ts constrs vdefsA constsA varsA globA (pre ++ stmtsA) pragmasA)
-              )
-      )
+       noDuplicates (cntrNames ++ valNames ++ constNames ++ varNames)
+
+       withDefinedVals pureVars $
+        withLocalVars localVars (do
+
+         vdefsA <- inPureFragment (desugarDefns vdefs)
+
+         constsA <- zip constNames <$> mapM (toAbstract . snd) consts
+         varsA <- zip varNames <$> mapM (toAbstract . snd) vars
+         globA <- inPureFragment (toAbstract glob)
+
+         assertionsA <- inPureFragment (toAbstract assertions)
+         stmtsA <- toAbstract stmts
+         noAssignToConst (map nameToText constNames) stmts
+
+         pragmasA <- toAbstract pragmas
+
+         let pre = [A.Assert (A.conjunct assertionsA) Nothing | not (null assertions)]
+         return (A.Program ts constrs vdefsA constsA varsA globA (pre ++ stmtsA) pragmasA)
+         ))
 
 --------------------------------------------------------------------------------
 
@@ -289,37 +333,33 @@ desugarDefns ::
   AbsM [(Name, Maybe A.Type, Maybe A.Expr)]
 desugarDefns = mapM desugarDefn
 
-desugarDefn ::
-  (Name, Maybe Type, [([Pattern], Expr)]) ->
-  AbsM (Name, Maybe A.Type, Maybe A.Expr)
-desugarDefn (x, t, []) = do
-  t' <- toAbstract t
-  return (x, t', Nothing)
-desugarDefn (x, t, [(ptns, body)]) -- one clause
-  | Just binders <- mapM isBinder ptns = do
-      -- all patterns are non-refutable
-      noDuplicates (filter notWildcard binders) -- this also covers the case where ptns = []
-      let bindersT = map nameToText binders -- since mapM f [] = Just []
-      t' <- toAbstract t
-      ((x,t',) . Just . mkLam bindersT)
-        <$> withLocalVars (reverse bindersT) (toAbstract body)
+desugarDefn :: (Name, Maybe Type, [([Pattern], Expr)])
+             -> AbsM (Name, Maybe A.Type, Maybe A.Expr)
+desugarDefn (x, t, []) = do t' <- traverse toAbstractSignature t
+                            return (x, t', Nothing)
+desugarDefn (x, t, [(ptns, body)])              -- one clause
+  | Just binders <- mapM isBinder ptns = do     -- all patterns are non-refutable
+    noDuplicates (filter notWildcard binders)   -- this also covers the case where ptns = []
+    let bindersT = map nameToText binders       -- since mapM f [] = Just []
+    t' <- traverse toAbstractSignature t
+    ((x, t',) . Just . mkLam bindersT) <$>
+        withLocalVars (reverse bindersT) (toAbstract body)
   where
     isBinder (PattParen _ p _) = isBinder p
     isBinder (PattBinder v) = Just v
     isBinder (PattWildcard _) = Just (Name "" Nothing) -- SCM: hack. notWildcard filters Name "" out.
     isBinder _ = Nothing
 desugarDefn (x, t, cls) = do
-  t' <- toAbstract t
-  (x,t',)
-    . Just
-    . mkLam emptyDummies
-    . mkCase arity
-    <$> withLocalVars emptyDummies (mapM mkCaseClause cls)
+    t' <- traverse toAbstractSignature t
+    (x, t', ) . Just .
+     mkLam emptyDummies .
+       mkCase arity <$>
+         withLocalVars emptyDummies (mapM mkCaseClause cls)
   where
     arity = maximum (map (length . fst) cls)
     emptyDummies = replicate arity "_"
 
-    mkCase 0 _ = error "mkCase 0. Shouldn't happen."
+    mkCase 0 _ = error "mkCase 0. Shouldn't happen."  -- ruled out by the parameterless-definition check in toAbstract Program
     mkCase n cl =
       -- The first argument belongs to the outermost lambda, at index n - 1.
       A.Case
@@ -430,6 +470,42 @@ instance ToAbstract Stmt A.Stmt where
       asgn (Right h, e) =
         (,) <$> (Right <$> toAbstract h) <*> toAbstract e
 
+-- | Reject statements that assign to a @con@.
+-- Statements other than blocks bind no names, so an assigned name that is
+-- a @con@ refers to that @con@.
+noAssignToConst :: [Text] -> [Stmt] -> AbsM ()
+noAssignToConst consts = mapM_ check . concatMap assignedNames
+  where
+    check :: Name -> AbsM ()
+    check (Name x l)
+      | x `elem` consts = throwError (AssignToConst x l)
+      | otherwise = return ()
+
+-- | The names that statements assign to, including those inside guarded
+-- commands.
+assignedNames :: Stmt -> [Name]
+assignedNames stmt = case stmt of
+  Assign xs _ _ -> lefts (sepToList xs)
+  -- Arrays are values, so @a[i] := e@ means @a := a[i ↦ e]@.
+  AAssign a _ _ _ _ _ -> [a]
+  Alloc p _ _ _ _ _ -> [p]
+  HLookup x _ _ _ -> [x]
+  Do _ gds _ -> concatMap inGdCmd (sepToList gds)
+  If _ gds _ -> concatMap inGdCmd (sepToList gds)
+  Skip _ -> []
+  Abort _ -> []
+  Assert {} -> []
+  LoopInvariant {} -> []
+  SpecQM _ -> []
+  Spec {} -> []
+  -- @*e1 := e2@ changes the heap, not a name.
+  HMutate {} -> []
+  Dispose {} -> []
+  -- A block has its own declarations, which may shadow a con.
+  Block {} -> []
+  where
+    inGdCmd (GdCmd _ _ body) = concatMap assignedNames body
+
 instance ToAbstract GdCmd A.GdCmd where
   toAbstract (GdCmd a _ b) =
     A.GdCmd
@@ -441,13 +517,35 @@ instance ToAbstract GdCmd A.GdCmd where
 
 -- | Type-Related Stuffs
 
+-- | Bind each type variable at the outermost level of a value signature,
+-- in order of first occurrence. For example, @L a -> Int@ becomes
+-- @∀ a. L a -> Int@, and @b -> a -> b@ becomes @∀ b a. b -> a -> b@.
+-- Kept separate from 'toAbstract' so declarations (@con@/@var@) and
+-- constructor fields do not implicitly quantify free type variables.
+toAbstractSignature :: Type -> AbsM A.Type
+toAbstractSignature signature =
+  case nub (typeVariables signature) of
+    [] -> toAbstract signature
+    names -> maybeSetRangeOf signature <$> withTypeForall names (toAbstract signature)
+  where
+    typeVariables (TMetaVar name _) = [nameToText name]
+    typeVariables (TApp left right) = typeVariables left ++ typeVariables right
+    typeVariables (TArray _ _ _ elementType) = typeVariables elementType
+    typeVariables (TParen _ inner _) = typeVariables inner
+    typeVariables TBase {} = []
+    typeVariables TData {} = []
+    typeVariables TOp {} = []
+
 -- | Type
 -- Base types were recognized as TCon (because Base types and TCon are identical at the syntactical level),
 -- and to be converted to TBase here.
 instance ToAbstract Type A.Type where
   toAbstract t = case t of
     (TBase a) -> A.TLit <$> toAbstract a <*> pure (maybeRangeOf t)
-    (TArray _ _a _ b) ->
+    (TArray _ interval _ b) -> do
+      -- AbstractLN types carry no array intervals, so the converted endpoints
+      -- are not kept in the type. Converting them still scope-checks their names.
+      mapM_ toAbstract (intervalEndpoints interval)
       maybeSetRangeOf t <$> (A.array <$> toAbstract b)
     (TOp op) -> A.TLit <$> toAbstract op <*> pure (maybeRangeOf t)
     (TData n _) -> do
@@ -459,14 +557,17 @@ instance ToAbstract Type A.Type where
         <*> toAbstract r
         <*> pure (maybeRangeOf l <---> maybeRangeOf r)
     (TMetaVar n _) ->
-      let t' = nameToText n
-       in lookupType t' >>= \b ->
-            if b
-              then
-                return (maybeSetRangeOf t (A.tfname t'))
-              else
-                maybeSetRangeOf t . A.tvar <$> lookupOrRaise t' (maybeRangeOf t)
+      maybeSetRangeOf t . A.tvar <$> lookupTypeVarOrRaise (nameToText n) (maybeRangeOf t)
     (TParen _ a _) -> toAbstract a
+
+-- | The lower and upper endpoint expressions of an array interval.
+intervalEndpoints :: Interval -> [Expr]
+intervalEndpoints (Interval opening _ closing) = [lower opening, upper closing]
+  where
+    lower (IncludingOpening _ e) = e
+    lower (ExcludingOpening _ e) = e
+    upper (IncludingClosing e _) = e
+    upper (ExcludingClosing e _) = e
 
 instance ToAbstract TBase A.TBuiltIn where
   toAbstract (TInt _) = return A.TInt
@@ -634,6 +735,17 @@ noDuplicates xs =
             (nameToText x)
             (map maybeRangeOf (x : ys))
         )
+
+  -- Given the name and parameter count of every clause, report the first
+  -- clause of a definition together with the clauses that disagree with it.
+
+sameArity :: [(Name, Int)] -> AbsM ()
+sameArity [] = return ()
+sameArity ((x, k) : rest) =
+  case [y | (y, k') <- rest, y == x, k' /= k] of
+    [] -> sameArity rest
+    ys -> throwError (ClauseArityMismatch (nameToText x)
+                        (map maybeRangeOf (x:ys)))
 
 sepToList :: SepBy s a -> [a]
 sepToList (Head x) = [x]
