@@ -56,7 +56,7 @@ tbname i = tvar (BName i)
 
 infixr 1 `arr`
 
-arr :: Type -> Type -> Type   -- was: mkArrowType
+arr :: Type -> Type -> Type -- was: mkArrowType
 arr t1 t2 = TApp (TApp tArrow t1 Nothing) t2 Nothing
 
 tforall :: [Text] -> Type -> Type
@@ -79,14 +79,13 @@ tuple (t : ts) = t `pair` tuple ts
 -- SCM: not sure that the use of arr makes sense here, but...
 builtinTypes :: [(TBuiltIn, Type)]
 builtinTypes =
- [ (TInt, TType)
- , (TBool, TType)
- , (TChar, TType)
- , (TArray, TType `arr` TType)
- , (TArrow, TType `arr` TType `arr` TType)
- , (TPair, TType `arr` TType `arr` TType)
- ]
-
+  [ (TInt, TType),
+    (TBool, TType),
+    (TChar, TType),
+    (TArray, TType `arr` TType),
+    (TArrow, TType `arr` TType `arr` TType),
+    (TPair, TType `arr` TType `arr` TType)
+  ]
 
 -- NOTE: i don't want to deal with template haskell right now
 -- but i want to catch incomplete patterns when i add new variants in

@@ -148,9 +148,10 @@ instance (LocallyNameless a) => LocallyNameless [a] where
 
 openQuant :: [Text] -> Expr -> (Expr, [Text], Expr, Expr)
 openQuant zs (Quant op xs ran body _) =
-   (op, xs', open ixs ran, open ixs body)
-  where xs' = freshIds zs xs
-        ixs = zip [0..] (reverse xs')
+  (op, xs', open ixs ran, open ixs body)
+  where
+    xs' = freshIds zs xs
+    ixs = zip [0 ..] (reverse xs')
 openQuant _ _ = error "open: not a Quant"
 
 quant :: Expr -> [Text] -> Expr -> Expr -> Expr
@@ -328,10 +329,11 @@ fresh zs x = head (dropWhile (`elem` zs) xs)
     nats = map (pack . show) ([0 ..] :: [Int])
     xs = x : map (x `append`) nats
 
-   -- freshIds zs xs: calls fresh for each x in xs, avoiding zs and
-   --                 the names already generated, so the results are distinct
+-- freshIds zs xs: calls fresh for each x in xs, avoiding zs and
+--                 the names already generated, so the results are distinct
 
 freshIds :: [Text] -> [Text] -> [Text]
 freshIds _ [] = []
-freshIds zs (x:xs) = x' : freshIds (x':zs) xs
-  where x' = fresh zs x
+freshIds zs (x : xs) = x' : freshIds (x' : zs) xs
+  where
+    x' = fresh zs x

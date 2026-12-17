@@ -9,9 +9,9 @@ import Control.Monad.State (evalStateT)
 import Data.List (nub)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import GCL.Range (maybeRangeOf, mkPos, mkRange)
 import Pretty.AbstractLN ()
 import qualified Prettyprinter as Pretty
-import GCL.Range (maybeRangeOf, mkPos, mkRange)
 import qualified Syntax.AbstractLN as A
 import Syntax.AbstractLN.Scope (freshIds, openQuant, quant)
 import Syntax.Common (nameToText)
