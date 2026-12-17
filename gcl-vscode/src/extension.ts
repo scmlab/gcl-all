@@ -9,11 +9,14 @@ import {
   sendRequest,
   onFileStateNotification,
 } from "./client";
-import { GclPanel } from "./gclPanel";
+import { GclView } from "./gclView";
 import { IHole, ISpecification, ClientFileState } from "./data/FileState";
 import path from "path";
 import { WebviewMessage } from "./data/Webview";
 import { ProofState } from "./proofState";
+
+// workspaceState key: the panel has been shown automatically in this workspace.
+const panelAutoShownKey = "gcl.panelAutoShown";
 
 export async function activate(context: vscode.ExtensionContext) {
   console.log("activating gcl-vscode");
@@ -93,62 +96,119 @@ export async function activate(context: vscode.ExtensionContext) {
   );
   context.subscriptions.push(inlayHintsDisposable);
 
-  const gclPanel = new GclPanel(context);
+  const gclView = new GclView(context, handleWebviewMessage, () => {
+    // A new view shows the active GCL file, else what it showed before, else
+    // another visible GCL file, else that there is none.
+    const filePath =
+      gclFileOf(vscode.window.activeTextEditor) ??
+      gclView.shownFile ??
+      visibleGclFile();
+    if (filePath) showFile(filePath);
+    else gclView.clear();
+  });
+  // Registered before any await, so that a view VS Code restores at startup
+  // finds its provider.
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider(GclView.viewType, gclView),
+  );
   function renderFileState(filePath: string) {
     const state = fileStateMap.get(filePath);
     if (state)
-      gclPanel.rerender(filePath, proofState.forDisplay(filePath, state));
+      gclView.rerender(filePath, proofState.forDisplay(filePath, state));
+  }
+  // Show a file's results, or that they are on their way.
+  function showFile(filePath: string) {
+    if (fileStateMap.has(filePath)) renderFileState(filePath);
+    else gclView.showPending(filePath);
   }
   // Refresh the panel only if it still shows this file.
   function renderShownFile(filePath: string) {
-    if (gclPanel.shownFile === filePath) renderFileState(filePath);
+    if (gclView.shownFile === filePath) renderFileState(filePath);
   }
 
-  gclPanel.showLoading(context.extensionPath);
-  // We prevent focusing on the panel instead of the text editor.
-  vscode.commands.executeCommand("workbench.action.focusFirstEditorGroup");
+  // Show the panel without taking focus.
+  function showPanel() {
+    return vscode.commands.executeCommand(`${GclView.viewType}.open`, {
+      preserveFocus: true,
+    });
+  }
+  // Show the panel as gcl-vscode.panel.autoShow says. With "once" it is shown
+  // the first time a GCL file is active in a workspace; afterwards VS Code
+  // restores the user's layout, so hiding the panel sticks. No caller waits
+  // for it, so it logs its own failure, and a call made while another one
+  // runs returns at once.
+  let autoShowing = false;
+  async function autoShowPanel() {
+    if (autoShowing) return;
+    autoShowing = true;
+    try {
+      const mode = vscode.workspace
+        .getConfiguration("gcl-vscode")
+        .get<string>("panel.autoShow", "once");
+      if (mode === "never") return;
+      if (mode === "once" && context.workspaceState.get(panelAutoShownKey))
+        return;
+      if (!gclView.visible) await showPanel();
+      // Marked only once the panel is shown: after a failure, the next GCL
+      // file tries again.
+      if (mode === "once")
+        await context.workspaceState.update(panelAutoShownKey, true);
+    } catch (error) {
+      console.error("Failed to show the GCL panel:", error);
+    } finally {
+      autoShowing = false;
+    }
+  }
+  if (gclFileOf(vscode.window.activeTextEditor)) autoShowPanel();
 
-  // When switching tabs to a .gcl file, display the corresponding state in gclPanel
-  const changeTabDisposable = vscode.window.tabGroups.onDidChangeTabs(
-    (event: vscode.TabChangeEvent) => {
-      if (event.changed.length < 1) return;
-      const changedTab: vscode.Tab = event.changed[0];
-      const isFileTab: boolean = "uri" in (changedTab.input as any);
-      if (isFileTab) {
-        const filePath = (changedTab.input as { uri: vscode.Uri }).uri.fsPath;
-        renderFileState(filePath);
-      }
+  // Show the file of the active editor, whether a tab or another editor group
+  // made it active. Tab events miss the latter, and also report changes to
+  // tabs in the background.
+  const activeEditorDisposable = vscode.window.onDidChangeActiveTextEditor(
+    (editor) => {
+      const filePath = gclFileOf(editor);
+      if (!filePath) return;
+      showFile(filePath);
+      autoShowPanel();
     },
   );
-  context.subscriptions.push(changeTabDisposable);
+  context.subscriptions.push(activeEditorDisposable);
 
-  // Keep the GCL panel's editor group clear of text editors.
-  // The panel is a webview that shares an editor group with text editors
-  // (created in ViewColumn.Two). If focus is on the panel and the user
-  // double-clicks a file in the explorer, VS Code opens that file in the
-  // active group, i.e. right next to the panel, instead of in the left
-  // editor group. When we detect a text editor landing in the panel's group,
-  // move it back to the first group. Moving it changes its viewColumn so this
-  // handler won't fire again for it (no infinite loop).
-  const keepPanelGroupClearDisposable =
-    vscode.window.onDidChangeActiveTextEditor((editor) => {
-      if (!editor) return;
-      const panelColumn = gclPanel.panel.viewColumn;
-      if (panelColumn !== undefined && editor.viewColumn === panelColumn) {
-        vscode.commands.executeCommand(
-          "workbench.action.moveEditorToFirstGroup",
-        );
-      }
-    });
-  context.subscriptions.push(keepPanelGroupClearDisposable);
+  // Fill an empty panel when a GCL file comes into view without becoming
+  // active, e.g. when the tab in front of it in another group closes. A
+  // hidden view is filled too: VS Code does not resolve it again when shown.
+  const visibleEditorsDisposable = vscode.window.onDidChangeVisibleTextEditors(
+    () => {
+      if (gclView.shownFile !== undefined) return;
+      const filePath = visibleGclFile();
+      if (filePath) showFile(filePath);
+    },
+  );
+  context.subscriptions.push(visibleEditorsDisposable);
+
+  const showPanelDisposable = vscode.commands.registerCommand(
+    "gcl.showPanel",
+    showPanel,
+  );
+  context.subscriptions.push(showPanelDisposable);
 
   const closeDocDisposable = vscode.workspace.onDidCloseTextDocument(
     (document) => {
       // Closing a git: copy of a file, such as the old side of a diff, leaves
       // the file open.
       if (!isGclFile(document)) return;
-      fileStateMap.delete(document.uri.fsPath);
-      proofState.forget(document.uri.fsPath);
+      const filePath = document.uri.fsPath;
+      fileStateMap.delete(filePath);
+      proofState.forget(filePath);
+      // The server forgets it too: its page's actions would fail. Show
+      // another visible GCL file instead, if there is one. Skip the closed
+      // file itself: VS Code closes a document whose language changes while
+      // its editor stays open.
+      if (gclView.shownFile === filePath) {
+        const next = visibleGclFile(filePath);
+        if (next) showFile(next);
+        else gclView.clear();
+      }
     },
   );
   context.subscriptions.push(closeDocDisposable);
@@ -259,7 +319,19 @@ export async function activate(context: vscode.ExtensionContext) {
       if (errors.length === 0 && loadDocumentVersion !== null) {
         proofState.loaded(filePath, loadDocumentVersion);
       }
-      renderFileState(filePath);
+      // Show the active editor's file, or refresh the file already shown
+      // (e.g. after a reduce while a non-GCL editor is active), or fill an
+      // empty panel with a visible file. A late update for any other file is
+      // kept in fileStateMap, and shown once its editor is active.
+      const active = vscode.window.activeTextEditor?.document === document;
+      const visible = vscode.window.visibleTextEditors.some(
+        (editor) => editor.document === document,
+      );
+      const shown = gclView.shownFile;
+      if (active || shown === filePath || (shown === undefined && visible)) {
+        renderFileState(filePath);
+      }
+      if (active) autoShowPanel();
       await updateInlayHints(newClientFileState);
 
       async function updateInlayHints(newClientFileState: ClientFileState) {
@@ -269,54 +341,49 @@ export async function activate(context: vscode.ExtensionContext) {
   );
   context.subscriptions.push(updateNotificationHandlerDisposable);
 
-  gclPanel.panel.webview.onDidReceiveMessage(
-    async (message: WebviewMessage) => {
-      // Act on the file of the page the message came from, not on whichever
-      // GCL editor looks current: that guess can be another file, such as
-      // the editor focused last or, once the panel has focus, the first
-      // visible one. Drop a click for a file that is no longer open as GCL:
-      // the server no longer has it.
-      const filePath = message.filePath;
-      const document = findGclDocument(filePath);
-      if (!document) return;
+  async function handleWebviewMessage(message: WebviewMessage) {
+    // Act on the file of the page the message came from, not on whichever
+    // GCL editor looks current: the page can be one already replaced, or
+    // stay on its file while another editor is active. Drop a click for a
+    // file that is no longer open as GCL: the server no longer has it.
+    const filePath = message.filePath;
+    const document = findGclDocument(filePath);
+    if (!document) return;
 
-      switch (message.action) {
-        case "reduce":
-          await sendRequest("gcl/reduce", message);
-          return;
-        case "proof": {
-          if (!proofState.begin(filePath, message.pred)) return;
-          renderShownFile(filePath);
-          let applied = false;
-          try {
-            const editor = await editorFor(document);
-            applied = await insertProofBlock(editor, message.pred);
-            if (applied) {
-              proofState.inserted(
-                filePath,
-                message.pred,
-                editor.document.version,
-              );
-              await vscode.window.showTextDocument(editor.document, {
-                viewColumn: editor.viewColumn,
-                preserveFocus: false,
-              });
-            } else {
-              proofState.cancel(filePath, message.pred);
-            }
-          } catch (error) {
-            if (!applied) proofState.cancel(filePath, message.pred);
-            vscode.window.showErrorMessage(`Proof action failed: ${error}`);
-          } finally {
-            renderShownFile(filePath);
+    switch (message.action) {
+      case "reduce":
+        await sendRequest("gcl/reduce", message);
+        return;
+      case "proof": {
+        if (!proofState.begin(filePath, message.pred)) return;
+        renderShownFile(filePath);
+        let applied = false;
+        try {
+          const editor = await editorFor(document);
+          applied = await insertProofBlock(editor, message.pred);
+          if (applied) {
+            proofState.inserted(
+              filePath,
+              message.pred,
+              editor.document.version,
+            );
+            await vscode.window.showTextDocument(editor.document, {
+              viewColumn: editor.viewColumn,
+              preserveFocus: false,
+            });
+          } else {
+            proofState.cancel(filePath, message.pred);
           }
-          return;
+        } catch (error) {
+          if (!applied) proofState.cancel(filePath, message.pred);
+          vscode.window.showErrorMessage(`Proof action failed: ${error}`);
+        } finally {
+          renderShownFile(filePath);
         }
+        return;
       }
-    },
-    undefined,
-    context.subscriptions,
-  );
+    }
+  }
 }
 
 // Whether the server checks this document: GCL in a file on disk. A git:
@@ -333,21 +400,42 @@ function findGclDocument(filePath: string): vscode.TextDocument | undefined {
   );
 }
 
+// The path of the editor's document if it is a GCL file on disk.
+function gclFileOf(editor: vscode.TextEditor | undefined): string | undefined {
+  return editor && isGclFile(editor.document)
+    ? editor.document.uri.fsPath
+    : undefined;
+}
+
+// The GCL file of a visible editor, the active one first, other than except.
+function visibleGclFile(except?: string): string | undefined {
+  return [vscode.window.activeTextEditor, ...vscode.window.visibleTextEditors]
+    .map(gclFileOf)
+    .find((filePath) => filePath !== undefined && filePath !== except);
+}
+
 // A visible editor of the document. A hidden document (e.g. behind another
-// tab) is shown in the first editor group, which is usually not the panel's.
+// tab) is shown in the group of its tab, else in the first editor group.
 async function editorFor(
   document: vscode.TextDocument,
 ): Promise<vscode.TextEditor> {
   const visible = vscode.window.visibleTextEditors.find(
     (editor) => editor.document === document,
   );
-  return (
-    visible ??
-    vscode.window.showTextDocument(document, {
-      viewColumn: vscode.ViewColumn.One,
-      preserveFocus: true,
-    })
+  if (visible) return visible;
+  const { scheme, fsPath } = document.uri;
+  const group = vscode.window.tabGroups.all.find((candidate) =>
+    candidate.tabs.some(
+      (tab) =>
+        tab.input instanceof vscode.TabInputText &&
+        tab.input.uri.scheme === scheme &&
+        tab.input.uri.fsPath === fsPath,
+    ),
   );
+  return vscode.window.showTextDocument(document, {
+    viewColumn: group?.viewColumn ?? vscode.ViewColumn.One,
+    preserveFocus: true,
+  });
 }
 
 async function insertProofBlock(
