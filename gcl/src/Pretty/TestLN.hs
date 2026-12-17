@@ -16,6 +16,6 @@ prettyFile path = do
   case Parser.scanAndParse Parser.program path source of
     Left err -> print err
     Right concrete ->
-      case runExcept (evalStateT (runReaderT (LN.toAbstract concrete) ([], [], False, [])) 0) of
+      case runExcept (evalStateT (runReaderT (LN.toAbstract concrete) ([], [], [], False, [])) 0) of
         Left err -> print err
         Right program -> Text.putStrLn (toText program)

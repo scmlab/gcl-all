@@ -281,26 +281,24 @@ collectConstrs (tcon, targs, cntrs) = do
   noDuplicates targs
   noDuplicates (map (\(TypeDefnCtor c _) -> c) cntrs)
   mapM genCntr cntrs
-  where
-    targsT = map nameToText targs
+ where
+  targsT = map nameToText targs
 
-    -- process one constructor
-    genCntr :: TypeDefnCtor -> AbsM (Name, A.Type)
-    genCntr (TypeDefnCtor c args) =
-      (c,) . A.tforall targsT
-        <$> withVars (reverse targsT) (mkCntrType args) -- e.g. ∀ a b ...
-        -- put only [a,b] into the environment
+      -- process one constructor
+  genCntr :: TypeDefnCtor -> AbsM (Name, A.Type)
+  genCntr (TypeDefnCtor c args) =
+     (c,) <$> withTypeForall targsT (mkCntrType args)
 
-    -- generate e,g: a -> U -> T a b
-    -- the base case, the "TargetType", is T a b.
+      -- generate e,g: a -> U -> T a b
+      -- the base case, the "TargetType", is T a b.
 
-    mkCntrType :: [Type] -> AbsM A.Type
-    mkCntrType [] = return (mkTargetType [0 .. length targs - 1])
-    mkCntrType (t : ts) = A.arr <$> toAbstract t <*> mkCntrType ts
+  mkCntrType :: [Type] -> AbsM A.Type
+  mkCntrType [] = return (mkTargetType [0 .. length targs - 1])
+  mkCntrType (t:ts) = A.arr <$> toAbstract t <*> mkCntrType ts
 
-    -- Generate ((T a) b)
-    mkTargetType [] = A.tfname (nameToText tcon)
-    mkTargetType (i : is) = A.tapp (mkTargetType is) (A.tbname i)
+      -- Generate ((T a) b)
+  mkTargetType [] = A.tfname (nameToText tcon)
+  mkTargetType (i:is) = A.tapp (mkTargetType is) (A.tbname i)
 
 -- | Value Definitions
 groupValDefns :: [Definition] -> [(Name, Maybe Type, [([Pattern], Expr)])]

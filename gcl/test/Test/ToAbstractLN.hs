@@ -219,7 +219,7 @@ tests =
               ]
             input = Text.unlines (["var a, b, c : Int", "var p, q, r, s : Bool"] ++ assertions)
         formatted <- prettyRoundTrip input
-        filter (Text.isPrefixOf "{ ") (Text.lines formatted) @?= assertions
+        filter (Text.isPrefixOf "{ ") (Text.lines formatted) @?= assertions,
       -- {:
       --   z = 1
       --   z = 2
