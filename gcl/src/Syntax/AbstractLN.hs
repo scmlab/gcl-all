@@ -4,5 +4,6 @@ module Syntax.AbstractLN
 where
 
 -- import Syntax.Abstract.Instances.Json ()
+import Syntax.AbstractLN.Instances.Free ()
 import Syntax.AbstractLN.Instances.Located ()
 import Syntax.AbstractLN.Types

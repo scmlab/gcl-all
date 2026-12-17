@@ -49,10 +49,12 @@ library
       Hack
       Pretty
       Pretty.Abstract
+      Pretty.AbstractLN
       Pretty.Common
       Pretty.Concrete
       Pretty.Error
       Pretty.Predicate
+      Pretty.TestLN
       Pretty.Typed
       Pretty.Util
       Pretty.Variadic
@@ -62,8 +64,11 @@ library
       Render.Error
       Render.Predicate
       Render.Syntax.Abstract
+      Render.Syntax.AbstractLN
       Render.Syntax.Common
+      Render.Syntax.Common.BuiltInOp
       Render.Syntax.Typed
+      Render.Types
       Server
       Server.Config
       Server.FileState
