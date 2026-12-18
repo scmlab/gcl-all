@@ -41,7 +41,7 @@ instance (PrettyPrec a, PrettyPrec b) => PrettyPrec (Either a b) where
   prettyPrec i (Right x) = prettyPrec i x
 
 -- | Program
-instance Pretty Program where
+instance Pretty (Program a) where
   pretty program =
     vsep
       [ "-- Consts",
@@ -84,7 +84,7 @@ instance Pretty Program where
       prettyCtor :: (Name, Type) -> Doc ann
       prettyCtor (ctorName, typ) = pretty ctorName <+> ":" <+> pretty typ
 
-      prettyVal :: (Name, Maybe Type, Maybe Expr) -> Doc ann
+      prettyVal :: (Name, Maybe Type, Maybe (Expr a)) -> Doc ann
       prettyVal (name, typ, expr) = case (typ, expr) of
         (Just typ', Just expr') -> vsep [prettySig typ', prettyDef expr']
         (Just typ', Nothing) -> prettySig typ'
@@ -105,7 +105,7 @@ instance Pretty Program where
 --------------------------------------------------------------------------------
 
 -- | Stmt
-instance Pretty Stmt where
+instance Pretty (Stmt a) where
   pretty (Skip _) = "skip"
   pretty (Abort _) = "abort"
   pretty (Assign xs _) =
@@ -136,7 +136,7 @@ instance Pretty Stmt where
   pretty (Dispose e _) = pretty (show TokDispose) <+> pretty e
 
 -- Put the first guard after the opening keyword and indent subsequent guards.
-prettyGuarded :: Doc ann -> Doc ann -> [GdCmd] -> Doc ann
+prettyGuarded :: Doc ann -> Doc ann -> [GdCmd a] -> Doc ann
 prettyGuarded opening closing [] = align (vsep [opening, closing])
 prettyGuarded opening closing (first : rest) =
   align . vsep $
@@ -144,7 +144,7 @@ prettyGuarded opening closing (first : rest) =
       ++ map (indent' . ("|" <+>) . pretty) rest
       ++ [closing]
 
-instance Pretty GdCmd where
+instance Pretty (GdCmd a) where
   pretty (GdCmd guard body _) =
     case body of
       [] -> error "erroneous syntax given to render"
@@ -166,23 +166,23 @@ instance Pretty Lit where
 -- --------------------------------------------------------------------------------
 
 -- | Expressions
-instance Pretty Expr where
+instance Pretty (Expr a) where
   pretty = prettyPrec NoContext
 
-instance PrettyPrec Expr where
+instance PrettyPrec (Expr a) where
   prettyPrec = fromRenderPrecLN
 
-instance Pretty Pattern where
+instance Pretty (Pattern a) where
   pretty = prettyPrec NoContext
 
-instance PrettyPrec Pattern where
+instance PrettyPrec (Pattern a) where
   prettyPrec = fromRenderPrecLN
 
 -- | Kind
 instance Pretty Var where
   pretty = fromRenderLN
 
-instance Pretty Hole where
+instance Pretty (Hole a) where
   pretty = fromRenderLN
 
 instance Pretty Pragma where

@@ -174,7 +174,7 @@ withLocalVars xs = local ext
 --------------------------------------------------------------------------------
 
 -- | Program
-instance ToAbstract Program A.Program where
+instance ToAbstract Program (A.Program ()) where
   toAbstract (Program defns decls stmts pragmas _proofs) = do
     -- collect definitions
     let defs = allDefs defns
@@ -336,12 +336,12 @@ groupValDefns defns = case defns of
 
 desugarDefns ::
   [(Name, Maybe Type, [([Pattern], Expr)])] ->
-  AbsM [(Name, Maybe A.Type, Maybe A.Expr)]
+  AbsM [(Name, Maybe A.Type, Maybe (A.Expr ()))]
 desugarDefns = mapM desugarDefn
 
 desugarDefn ::
   (Name, Maybe Type, [([Pattern], Expr)]) ->
-  AbsM (Name, Maybe A.Type, Maybe A.Expr)
+  AbsM (Name, Maybe A.Type, Maybe (A.Expr ()))
 desugarDefn (x, t, []) = do
   t' <- traverse toAbstractSignature t
   return (x, t', Nothing)
@@ -385,9 +385,9 @@ desugarDefn (x, t, cls) = do
         <$> (A.mkPattTuple <$> mapM toAbstract ptns)
         <*> withLocalVars xs' (toAbstract body)
 
-mkLam :: [Text] -> A.Expr -> A.Expr
+mkLam :: [Text] -> A.Expr () -> A.Expr ()
 mkLam [] body = body
-mkLam (x : xs) body = A.Lam x (mkLam xs body) (maybeRangeOf body)
+mkLam (x : xs) body = A.Lam x () (mkLam xs body) (maybeRangeOf body)
 
 notWildcard :: Name -> Bool
 notWildcard (Name "" _) = False -- Hack: isBinder turns a wildcard parameter into Name "".
@@ -427,7 +427,7 @@ pickGlobalsC consts = partition isConst
 withRange :: (Monad m, MaybeRanged a) => (a -> m (Maybe Range -> b)) -> a -> m b
 withRange f x = ($ maybeRangeOf x) <$> f x
 
-instance ToAbstract Stmt A.Stmt where
+instance ToAbstract Stmt (A.Stmt ()) where
   toAbstract stmt = withRange toAbstract' stmt
     where
       toAbstract' (Skip _) = return A.Skip
@@ -469,7 +469,7 @@ instance ToAbstract Stmt A.Stmt where
         [Either Name Hole] ->
         [Expr] ->
         Maybe Range ->
-        AbsM [(Either A.Var A.Hole, A.Expr)]
+        AbsM [(Either A.Var (A.Hole ()), A.Expr ())]
       handleParAssign xs es l
         | length xs /= length es = throwError (ParAssignmentMismatch l)
         | otherwise = mapM asgn (zip xs es)
@@ -516,7 +516,7 @@ assignedNames stmt = case stmt of
   where
     inGdCmd (GdCmd _ _ body) = concatMap assignedNames body
 
-instance ToAbstract GdCmd A.GdCmd where
+instance ToAbstract GdCmd (A.GdCmd ()) where
   toAbstract (GdCmd a _ b) =
     A.GdCmd
       <$> toAbstract a
@@ -590,14 +590,14 @@ instance ToAbstract TypeOp A.TBuiltIn where
 --------------------------------------------------------------------------------
 
 -- | Expressions
-instance ToAbstract Expr A.Expr where
+instance ToAbstract Expr (A.Expr ()) where
   toAbstract (Paren _ e _) = toAbstract e
-  toAbstract (Lit l) = A.Lit <$> toAbstract l <*> pure (maybeRangeOf l)
+  toAbstract (Lit l) = A.Lit <$> toAbstract l <*> pure () <*> pure (maybeRangeOf l)
   toAbstract (Var (Name x l)) =
-    A.Var <$> lookupOrRaise x l <*> pure l
+    A.Var <$> lookupOrRaise x l <*> pure () <*> pure l
   toAbstract (Const (Name x l)) =
-    A.Var <$> lookupOrRaise x l <*> pure l
-  toAbstract (Op op) = A.Lit . A.Op <$> toAbstract op <*> pure (maybeRangeOf op)
+    A.Var <$> lookupOrRaise x l <*> pure () <*> pure l
+  toAbstract (Op op) = A.Lit . A.Op <$> toAbstract op <*> pure () <*> pure (maybeRangeOf op)
   toAbstract (Chain ch) = A.Chain <$> toAbstract ch
   toAbstract e@(Arr arr _ i _) =
     maybeSetRangeOf e <$> (A.arridx <$> toAbstract arr <*> toAbstract i)
@@ -607,13 +607,13 @@ instance ToAbstract Expr A.Expr where
     noDuplicates xs
     A.Quant
       <$> toAbstractQOp op
-      <*> pure xs'
+      <*> pure (map (,()) xs')
       <*> withLocalVars (reverse xs') (toAbstract ran)
       <*> withLocalVars (reverse xs') (toAbstract bod)
       <*> pure (maybeRangeOf e)
     where
       xs' = map nameToText xs
-      toAbstractQOp :: Either ArithOp Name -> AbsM A.Expr
+      toAbstractQOp :: Either ArithOp Name -> AbsM (A.Expr ())
       toAbstractQOp qop = case qop of
         Left op' -> maybeSetRangeOf op' <$> (A.litOp <$> toAbstract op')
         Right n@(Name _ _) -> toAbstract (Const n)
@@ -624,12 +624,13 @@ instance ToAbstract Expr A.Expr where
       <*> pure (maybeRangeOf e)
   toAbstract (EHole h) = A.EHole <$> toAbstract h
 
-instance ToAbstract Chain A.Chain where
+instance ToAbstract Chain (A.Chain ()) where
   toAbstract (Pure e) = A.Pure <$> toAbstract e <*> pure (maybeRangeOf e)
   toAbstract c@(More ch op e) =
     A.More
       <$> toAbstract ch
       <*> toAbstract op
+      <*> pure ()
       <*> toAbstract e
       <*> pure (maybeRangeOf c)
 
@@ -676,7 +677,7 @@ instance ToAbstract C.ChainOp A.Op where
     (C.LT _) -> A.LT
     (C.GT _) -> A.GT
 
-instance ToAbstract CaseClause (A.Pattern, A.Expr) where
+instance ToAbstract CaseClause (A.Pattern (), A.Expr ()) where
   toAbstract (CaseClause patt _ body) = do
     noDuplicates xs
     (,)
@@ -686,22 +687,22 @@ instance ToAbstract CaseClause (A.Pattern, A.Expr) where
       xs = extractBinders patt
       xs' = map nameToText xs
 
-instance ToAbstract Pattern A.Pattern where
+instance ToAbstract Pattern (A.Pattern ()) where
   toAbstract (PattLit x) =
     A.PattConstructor . Left <$> toAbstract x <*> pure (maybeRangeOf x) <*> pure []
   toAbstract (PattParen _ p _) = toAbstract p
-  toAbstract (PattBinder x) = return $ A.PattBinder (nameToText x) (maybeRangeOf x)
+  toAbstract (PattBinder x) = return $ A.PattBinder (nameToText x) () (maybeRangeOf x)
   toAbstract (PattWildcard x) = return $ A.PattWildcard (rangeOf x)
   toAbstract (PattConstructor ctor pats) =
     A.PattConstructor (Right (nameToText ctor)) (maybeRangeOf ctor)
       <$> mapM toAbstract pats
 
-instance ToAbstract Hole A.Hole where
+instance ToAbstract Hole (A.Hole ()) where
   toAbstract (HoleQM _) = error "HoleQM should be digged before calling toAbstract"
   toAbstract (Syntax.Concrete.Types.Hole l xs r) = do
     holeNumber <- countUp
     let text = docToText $ toDoc $ prettyWithRange (map (fmap show) xs)
-     in return $ A.Hole text holeNumber (rangeOf l <> rangeOf r)
+     in return $ A.Hole text holeNumber () (rangeOf l <> rangeOf r)
 
 instance {-# OVERLAPS #-} ToAbstract [Pragma] [A.Pragma] where
   toAbstract =

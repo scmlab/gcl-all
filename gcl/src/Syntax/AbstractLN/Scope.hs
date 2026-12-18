@@ -33,12 +33,12 @@ instance LocallyNameless Type where
       ixs' = map (first (length xs +)) ixs
   open _ TType = TType
 
-instance LocallyNameless Expr where
+instance LocallyNameless (Expr a) where
   close _ lit@Lit {} = lit
-  close xis (Var v l) = Var (close xis v) l
+  close xis (Var v t l) = Var (close xis v) t l
   close xis (Chain ch) = Chain (close xis ch)
   close xis (App e0 e1 l) = App (close xis e0) (close xis e1) l
-  close xis (Lam x e l) = Lam x (close xis' e) l
+  close xis (Lam x t e l) = Lam x t (close xis' e) l
     where
       xis' = map (second (1 +)) xis
   close xis (Quant op xs ran body l) =
@@ -55,10 +55,10 @@ instance LocallyNameless Expr where
   close _ h@EHole {} = h
 
   open _ lit@Lit {} = lit
-  open ixs (Var v l) = Var (open ixs v) l
+  open ixs (Var v t l) = Var (open ixs v) t l
   open ixs (Chain ch) = Chain (open ixs ch)
   open ixs (App e0 e1 l) = App (open ixs e0) (open ixs e1) l
-  open ixs (Lam x e l) = Lam x (open ixs' e) l
+  open ixs (Lam x t e l) = Lam x t (open ixs' e) l
     where
       ixs' = map (first (1 +)) ixs
   open ixs (Quant op xs ran body l) =
@@ -74,14 +74,14 @@ instance LocallyNameless Expr where
           ixs' = map (first (length xs +)) ixs
   open _ h@EHole {} = h
 
-instance LocallyNameless Chain where
+instance LocallyNameless (Chain a) where
   close xis (Pure e l) = Pure (close xis e) l
-  close xis (More ch op e l) = More (close xis ch) op (close xis e) l
+  close xis (More ch op t e l) = More (close xis ch) op t (close xis e) l
 
   open ixs (Pure e l) = Pure (open ixs e) l
-  open ixs (More ch op e l) = More (open ixs ch) op (open ixs e) l
+  open ixs (More ch op t e l) = More (open ixs ch) op t (open ixs e) l
 
-instance LocallyNameless Stmt where
+instance LocallyNameless (Stmt a) where
   close _ s@Skip {} = s
   close _ s@Abort {} = s
   close xis (Assign asgns l) =
@@ -130,7 +130,7 @@ instance LocallyNameless Stmt where
   open ixs (Dispose a l) =
     Dispose (open ixs a) l
 
-instance LocallyNameless GdCmd where
+instance LocallyNameless (GdCmd a) where
   close xis (GdCmd g stmts l) =
     GdCmd (close xis g) (close xis stmts) l
   open ixs (GdCmd g stmts l) =
@@ -146,45 +146,47 @@ instance (LocallyNameless a) => LocallyNameless [a] where
 
 -- quantification
 
-openQuant :: [Text] -> Expr -> (Expr, [Text], Expr, Expr)
+-- The binders come back with their annotations, ready for 'quant'.
+openQuant :: [Text] -> Expr a -> (Expr a, [(Text, a)], Expr a, Expr a)
 openQuant zs (Quant op xs ran body _) =
-  (op, xs', open ixs ran, open ixs body)
+  (op, zip xs' (map snd xs), open ixs ran, open ixs body)
   where
-    xs' = freshIds zs xs
+    xs' = freshIds zs (map fst xs)
     ixs = zip [0 ..] (reverse xs')
 openQuant _ _ = error "open: not a Quant"
 
-quant :: Expr -> [Text] -> Expr -> Expr -> Expr
+quant :: Expr a -> [(Text, a)] -> Expr a -> Expr a -> Expr a
 quant op xs ran body =
   Quant op xs (close xis ran) (close xis body) Nothing
   where
-    xis = zip (reverse xs) [0 ..]
+    xis = zip (reverse (map fst xs)) [0 ..]
 
 -- lambda
 
-openLam :: [Text] -> Expr -> (Text, Expr)
-openLam zs (Lam x e _) = (x', open [(0, x')] e)
+-- The binder comes back with its annotation, ready for 'lam'.
+openLam :: [Text] -> Expr a -> ((Text, a), Expr a)
+openLam zs (Lam x t e _) = ((x', t), open [(0, x')] e)
   where
     x' = fresh zs x
 openLam _ _ = error "open: not a Lam"
 
-lam :: Text -> Expr -> Expr
-lam x e = Lam x (close [(x, 0)] e) Nothing
+lam :: (Text, a) -> Expr a -> Expr a
+lam (x, t) e = Lam x t (close [(x, 0)] e) Nothing
 
-openLams :: [Text] -> Expr -> ([Text], Expr)
+openLams :: [Text] -> Expr a -> ([(Text, a)], Expr a)
 openLams zs e =
-  (xs', open (zip [0 ..] (reverse xs')) e')
+  (zip xs' (map snd xs), open (zip [0 ..] (reverse xs')) e')
   where
     (xs, e') = unwindLam e
-    xs' = freshIds zs xs
+    xs' = freshIds zs (map fst xs)
 
-unwindLam :: Expr -> ([Text], Expr)
-unwindLam (Lam x e _) = first (x :) (unwindLam e)
+unwindLam :: Expr a -> ([(Text, a)], Expr a)
+unwindLam (Lam x t e _) = first ((x, t) :) (unwindLam e)
 unwindLam e = ([], e)
 
-lams :: [Text] -> Expr -> Expr
+lams :: [(Text, a)] -> Expr a -> Expr a
 lams [] e = e
-lams (x : xs) e = Lam x (close [(x, 0)] (lams xs e)) Nothing
+lams ((x, t) : xs) e = Lam x t (close [(x, 0)] (lams xs e)) Nothing
 
 -- Forall in Type
 
@@ -201,14 +203,14 @@ tforall xs t =
 
 -- case branch
 
-openCaseBranch :: [Text] -> (Pattern, Expr) -> ([Text], Expr)
+openCaseBranch :: [Text] -> (Pattern a, Expr a) -> ([Text], Expr a)
 openCaseBranch zs (p, e) =
   (xs', open (zip [0 ..] xs') e)
   where
     xs = extractBinders p
     xs' = freshIds zs xs
 
-caseBranch :: [Text] -> Pattern -> Expr -> (Pattern, Expr)
+caseBranch :: [Text] -> Pattern a -> Expr a -> (Pattern a, Expr a)
 caseBranch xs p e =
   (renameBinders xs p, close (zip xs [0 ..]) e)
 
@@ -216,14 +218,14 @@ caseBranch xs p e =
 
 openProgram ::
   [Text] ->
-  Program ->
+  Program a ->
   ( [(Name, Int)], -- user-defined types. unchanged
     [(Name, Type)], -- data constructors. unchanged
-    [(Name, Maybe Type, Maybe Expr)], -- vals. opened.
+    [(Name, Maybe Type, Maybe (Expr a))], -- vals. opened.
     [(Name, Type)], -- GCL constants. binders, possibly renamed
     [(Name, Type)], -- GCL constants. binders, possibly renamed
-    [Expr], -- global properties, opened
-    [Stmt], -- program, opened
+    [Expr a], -- global properties, opened
+    [Stmt a], -- program, opened
     [Pragma] -- pragmas. unchanged.
   )
 openProgram
@@ -273,13 +275,13 @@ third f (x, y, z) = (x, y, f z)
 program ::
   [(Name, Int)] -> -- user-defined types. unchanged
   [(Name, Type)] -> -- data constructors. unchanged
-  [(Name, Maybe Type, Maybe Expr)] -> -- vals. to be closed
+  [(Name, Maybe Type, Maybe (Expr a))] -> -- vals. to be closed
   [(Name, Type)] -> -- GCL constants. binders
   [(Name, Type)] -> -- GCL constants. binders
-  [Expr] -> -- global properties, to be closed
-  [Stmt] -> -- program, to be closed
+  [Expr a] -> -- global properties, to be closed
+  [Stmt a] -> -- program, to be closed
   [Pragma] -> -- pragmas. unchanged.
-  Program
+  Program a
 program types constrs vals consts vars props prog pragma =
   Program
     types
@@ -297,17 +299,17 @@ program types constrs vals consts vars props prog pragma =
 ----------------------------
 
 -- | Utiilties
-extractBinders :: Pattern -> [Text]
-extractBinders (PattBinder x _) = [x]
+extractBinders :: Pattern a -> [Text]
+extractBinders (PattBinder x _ _) = [x]
 extractBinders (PattWildcard _) = []
 extractBinders (PattConstructor _ _ xs) = xs >>= extractBinders
 
-renameBinders :: [Text] -> Pattern -> Pattern
+renameBinders :: [Text] -> Pattern a -> Pattern a
 renameBinders ys p = fst (rnBinders ys p)
   where
     rnBinders [] p = (p, [])
-    rnBinders (y : ys) (PattBinder _ l) =
-      (PattBinder y l, ys)
+    rnBinders (y : ys) (PattBinder _ t l) =
+      (PattBinder y t l, ys)
     rnBinders ys (PattWildcard l) = (PattWildcard l, ys)
     rnBinders ys (PattConstructor c l ps) =
       (PattConstructor c l ps', ys')
