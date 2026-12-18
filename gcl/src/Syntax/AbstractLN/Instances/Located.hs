@@ -21,7 +21,7 @@ import Prelude hiding (Ordering (..))
 -- instance MaybeRanged TypeDefnCtor where
 --   maybeRangeOf (TypeDefnCtor l r) = maybeRangeOf l <---> maybeRangeOf r
 
-instance MaybeRanged Stmt where
+instance MaybeRanged (Stmt a) where
   maybeRangeOf (Skip l) = l
   maybeRangeOf (Abort l) = l
   maybeRangeOf (Assign _ l) = l
@@ -38,7 +38,7 @@ instance MaybeRanged Stmt where
 
 --  maybeRangeOf (Block _ l) = l
 
-instance MaybeRanged GdCmd where
+instance MaybeRanged (GdCmd a) where
   maybeRangeOf (GdCmd _ _ l) = l
 
 instance MaybeRanged Type where
@@ -59,21 +59,21 @@ instance MaybeRanged Type where
 --   maybeRangeOf (KFunc _ _ loc) = loc
 --   maybeRangeOf (KMetaVar _) = Nothing
 
-instance MaybeRanged Expr where
-  maybeRangeOf (Lit _ l) = l
-  maybeRangeOf (Var _ l) = l
+instance MaybeRanged (Expr a) where
+  maybeRangeOf (Lit _ _ l) = l
+  maybeRangeOf (Var _ _ l) = l
   maybeRangeOf (Chain chain) = maybeRangeOf chain
   maybeRangeOf (App _ _ l) = l
-  maybeRangeOf (Lam _ _ l) = l
+  maybeRangeOf (Lam _ _ _ l) = l
   maybeRangeOf (Quant _ _ _ _ l) = l
   maybeRangeOf (Case _ _ l) = l
   maybeRangeOf (EHole h) = maybeRangeOf h
 
-  justSetRange l (Lit t _) = Lit t (Just l)
-  justSetRange l (Var v _) = Var v (Just l)
+  justSetRange l (Lit t a _) = Lit t a (Just l)
+  justSetRange l (Var v a _) = Var v a (Just l)
   justSetRange l (Chain chain) = Chain (justSetRange l chain)
   justSetRange l (App e0 e1 _) = App e0 e1 (Just l)
-  justSetRange l (Lam x e _) = Lam x e (Just l)
+  justSetRange l (Lam x a e _) = Lam x a e (Just l)
   justSetRange l (Quant op xs ran trm _) = Quant op xs ran trm (Just l)
   justSetRange l (Case m cls _) = Case m cls (Just l)
   justSetRange l (EHole h) = EHole (justSetRange l h)
@@ -82,18 +82,18 @@ instance MaybeRanged Expr where
 --   maybeRangeOf (FName _ l) = l
 --   maybeRangeOf (BName _ l) = l
 
-instance MaybeRanged Chain where
+instance MaybeRanged (Chain a) where
   maybeRangeOf (Pure _ l) = l
-  maybeRangeOf (More _ _ _ l) = l
+  maybeRangeOf (More _ _ _ _ l) = l
 
   justSetRange l (Pure x _) = Pure x (Just l)
-  justSetRange l (More ch op x _) = More ch op x (Just l)
+  justSetRange l (More ch op a x _) = More ch op a x (Just l)
 
-instance MaybeRanged Pattern where
-  maybeRangeOf (PattBinder _ l) = l
+instance MaybeRanged (Pattern a) where
+  maybeRangeOf (PattBinder _ _ l) = l
   maybeRangeOf (PattWildcard l) = Just l
   maybeRangeOf (PattConstructor _ l r) = l <---> maybeRangeOf r
 
-instance MaybeRanged Hole where
-  maybeRangeOf (Hole _ _ l) = Just l
-  justSetRange l (Hole txt no _) = Hole txt no l
+instance MaybeRanged (Hole a) where
+  maybeRangeOf (Hole _ _ _ l) = Just l
+  justSetRange l (Hole txt no a _) = Hole txt no a l

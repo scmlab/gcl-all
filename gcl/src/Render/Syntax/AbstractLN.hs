@@ -19,23 +19,23 @@ instance Render Lit where
   render (Op op) = render op
 
 -- | Expressions
-instance Render Expr where
-  renderPrec _ (Lit lit _) = render lit
-  renderPrec _ (Var var' _) = render var'
+instance Render (Expr a) where
+  renderPrec _ (Lit lit _ _) = render lit
+  renderPrec _ (Var var' _ _) = render var'
   renderPrec ctx (Chain chain) = case chain of
     Pure e _ -> renderPrec ctx e
-    More _ op _ _ -> parensIf ctx (Just op) (render chain)
-  renderPrec _ (App (App (Lit (Op ArrIdx) _) left _) right _) =
+    More _ op _ _ _ -> parensIf ctx (Just op) (render chain)
+  renderPrec _ (App (App (Lit (Op ArrIdx) _ _) left _) right _) =
     renderIndexBase left <> "[" <> render right <> "]"
     where
-      renderIndexBase :: Expr -> Inlines
+      renderIndexBase :: Expr a -> Inlines
       renderIndexBase expr = case expr of
         Var {} -> render expr
-        App (App (Lit (Op ArrIdx) _) _ _) _ _ -> render expr
+        App (App (Lit (Op ArrIdx) _ _) _ _) _ _ -> render expr
         _ -> parensE (render expr)
-  renderPrec _ (App (App (Lit (Op Pr) _) left _) right _) =
+  renderPrec _ (App (App (Lit (Op Pr) _ _) left _) right _) =
     parensE ((render left <> ",") <+> render right)
-  renderPrec ctx (App expr@(App (Lit (Op op) _) left _) right _) = case classify op of
+  renderPrec ctx (App expr@(App (Lit (Op op) _ _) left _) right _) = case classify op of
     (fixity, _)
       | fixity `elem` [Infix, InfixL, InfixR] ->
           parensIf ctx (Just op) $
@@ -45,14 +45,14 @@ instance Render Expr where
     _ ->
       parensIf ctx Nothing $
         renderPrec HOLEApp expr <+> renderPrec AppHOLE right
-  renderPrec ctx (App (Lit (Op op) _) operand _) = case classify op of
+  renderPrec ctx (App (Lit (Op op) _ _) operand _) = case classify op of
     (Prefix, _) -> parensIf ctx (Just op) $ render op <+> renderPrec (OpHOLE op) operand
     (Postfix, _) -> parensIf ctx (Just op) $ renderPrec (HOLEOp op) operand <+> render op
     _ -> error "erroneous syntax given to render"
   renderPrec ctx (App f e _) =
     -- should only be normal applications
     parensIf ctx Nothing $ renderPrec HOLEApp f <+> renderPrec AppHOLE e
-  renderPrec ctx (Lam name expr range) =
+  renderPrec ctx (Lam name t expr range) =
     case ctx of
       NoContext -> body
       _ -> parensE body
@@ -65,12 +65,12 @@ instance Render Expr where
         | name == "_" || name == "" = "arg"
         | otherwise = name
       avoid = Set.toList (freeVarsT expr)
-      (binder, opened) = openLam avoid (Lam preferredName expr range)
+      ((binder, _), opened) = openLam avoid (Lam preferredName t expr range)
       body = "λ" <+> render binder <+> "→" <+> render opened
   renderPrec _ expr@(Quant {}) =
     "⟨"
       <+> renderQOp op
-      <+> horzE (map render xs)
+      <+> horzE (map (render . fst) xs)
       <+> ":"
       <+> render r
       <+> ":"
@@ -80,7 +80,7 @@ instance Render Expr where
       (opExpr, xs, r, t) = openQuant [] expr
 
       op = case opExpr of
-        Lit op' _ -> op'
+        Lit op' _ _ -> op'
         _ -> error "Not a supported quantifier operator"
 
       -- ChAoS(Render): Incorrect symbol for Mul?
@@ -104,9 +104,9 @@ instance Render Expr where
          in "  " <> (render pat' <+> "->" <+> render rhs)
   renderPrec _ (EHole hole) = render hole
 
-instance Render Chain where
+instance Render (Chain a) where
   render (Pure expr _) = render expr
-  render (More chain op right _) =
+  render (More chain op _ right _) =
     renderedLeft <+> render op <+> renderOperand (OpHOLE op) right
     where
       renderedLeft = case chain of
@@ -121,8 +121,8 @@ instance Render Chain where
       renderOperand _ expr@(Chain (More {})) = parensE (render expr)
       renderOperand ctx expr = renderPrec ctx expr
 
-instance Render Hole where
-  render (Hole text num _) = "{!" <> textE text <> "!}" <> subscriptNumber num
+instance Render (Hole a) where
+  render (Hole text num _ _) = "{!" <> textE text <> "!}" <> subscriptNumber num
     where
       -- Transform number to its subscript form by convert it to ascii value then adds to
       -- the unicode subscript number section.
@@ -142,8 +142,8 @@ instance Render Hole where
       digitToSubscript '9' = '₉'
       digitToSubscript c = c
 
-instance Render Pattern where
-  renderPrec _ (PattBinder binder _) = render binder
+instance Render (Pattern a) where
+  renderPrec _ (PattBinder binder _ _) = render binder
   renderPrec _ (PattWildcard _) = "_"
   renderPrec _ (PattConstructor (Left (Op Pr)) _ [left, right]) =
     parensE $ (render left <> ",") <+> render right

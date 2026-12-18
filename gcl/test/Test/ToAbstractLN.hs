@@ -13,7 +13,7 @@ import GCL.Range (maybeRangeOf, mkPos, mkRange)
 import Pretty.AbstractLN ()
 import qualified Prettyprinter as Pretty
 import qualified Syntax.AbstractLN as A
-import Syntax.AbstractLN.Scope (freshIds, openQuant, quant)
+import Syntax.AbstractLN.Scope (freshIds, lam, openLam, openQuant, quant)
 import Syntax.Common (nameToText)
 import qualified Syntax.Common.BuiltInOp as B
 import Syntax.Concrete.Instances.ToAbstractLN (ScopeError (..), toAbstract)
@@ -36,7 +36,7 @@ tests =
         prog <- convert (Text.unlines ["{:", "  x = 1", "  f x = x", ":}"])
         body <- lookupVal "f" prog
         case body of
-          A.Lam _ (A.Var v _) _ -> v @?= A.BName 0
+          A.Lam _ _ (A.Var v _ _) _ -> v @?= A.BName 0
           other -> assertFailure ("unexpected shape: " ++ show other),
       -- {:
       --   f 0 y = y
@@ -62,9 +62,9 @@ tests =
         prog <- convert (Text.unlines ["{:", "  f 0 y = y", ":}"])
         body <- lookupVal "f" prog
         case body of
-          A.Lam _ (A.Lam _ (A.Case scrutinee _ _) _) _ ->
+          A.Lam _ _ (A.Lam _ _ (A.Case scrutinee _ _) _) _ ->
             case scrutinee of
-              A.App (A.App (A.Lit (A.Op B.Pr) _) (A.Var v1 _) _) (A.Var v2 _) _ ->
+              A.App (A.App (A.Lit (A.Op B.Pr) _ _) (A.Var v1 _ _) _) (A.Var v2 _ _) _ ->
                 (v1, v2) @?= (A.BName 1, A.BName 0)
               other -> assertFailure ("unexpected scrutinee: " ++ show other)
           other -> assertFailure ("unexpected shape: " ++ show other),
@@ -77,7 +77,7 @@ tests =
       testCase "wildcard pattern does not shift indices in the branch body" $ do
         prog <- convert (Text.unlines ["con N : Int", "{ case N of _ -> N }"])
         case A.prog prog of
-          [A.Assert (A.Case _ [(_, A.Var v _)] _) _] -> v @?= A.BName 0
+          [A.Assert (A.Case _ [(_, A.Var v _ _)] _) _] -> v @?= A.BName 0
           other -> assertFailure ("unexpected shape: " ++ show other),
       -- {:
       --   data P = C Int Int
@@ -95,7 +95,7 @@ tests =
             (Text.unlines ["{:", "  data P = C Int Int", "  g p = case p of", "    C _ y -> y", ":}"])
         body <- lookupVal "g" prog
         case body of
-          A.Lam _ (A.Case _ [(_, A.Var v _)] _) _ -> v @?= A.BName 0
+          A.Lam _ _ (A.Case _ [(_, A.Var v _ _)] _) _ -> v @?= A.BName 0
           other -> assertFailure ("unexpected shape: " ++ show other),
       -- {:
       --   data P = C Int Int
@@ -111,7 +111,7 @@ tests =
             (Text.unlines ["{:", "  data P = C Int Int", "  g p = case p of", "    C _ _ -> 0", ":}"])
         body <- lookupVal "g" prog
         case body of
-          A.Lam _ (A.Case _ [(_, A.Lit (A.Num 0) _)] _) _ -> return ()
+          A.Lam _ _ (A.Case _ [(_, A.Lit (A.Num 0) _ _)] _) _ -> return ()
           other -> assertFailure ("unexpected shape: " ++ show other),
       -- {:
       --   f _ x = x
@@ -126,11 +126,11 @@ tests =
         prog <- convert (Text.unlines ["{:", "  f _ x = x", "  g x _ = x", ":}"])
         f <- lookupVal "f" prog
         case f of
-          A.Lam _ (A.Lam _ (A.Var v _) _) _ -> v @?= A.BName 0
+          A.Lam _ _ (A.Lam _ _ (A.Var v _ _) _) _ -> v @?= A.BName 0
           other -> assertFailure ("unexpected shape of f: " ++ show other)
         g <- lookupVal "g" prog
         case g of
-          A.Lam _ (A.Lam _ (A.Var v _) _) _ -> v @?= A.BName 1
+          A.Lam _ _ (A.Lam _ _ (A.Var v _ _) _) _ -> v @?= A.BName 1
           other -> assertFailure ("unexpected shape of g: " ++ show other),
       -- {:
       --   h x x = x
@@ -165,7 +165,7 @@ tests =
       testCase "separating conjunction stays separating" $ do
         prog <- convert (Text.unlines ["con P, Q : Bool", "{ P ٭ Q }"])
         case A.prog prog of
-          [A.Assert (A.App (A.App (A.Lit (A.Op op) _) _ _) _ _) _] -> op @?= B.SConj
+          [A.Assert (A.App (A.App (A.Lit (A.Op op) _ _) _ _) _ _) _] -> op @?= B.SConj
           other -> assertFailure ("unexpected shape: " ++ show other),
       testCase "definitions and nested guarded statements use four-space indentation" $ do
         let input =
@@ -268,14 +268,42 @@ tests =
         assertBool ("names clash with zs: " ++ show ys) (all (`notElem` zs) ys),
       testCase "openQuant returns the names it opened with" $ do
         let zs = ["x"]
-            plus = A.Lit (A.Op B.Add) Nothing
-            true = A.Lit (A.Bol True) Nothing
-            (_, ys, _, body) = openQuant zs (quant plus ["x"] true (A.fname "x"))
+            plus = A.Lit (A.Op B.Add) () Nothing
+            true = A.Lit (A.Bol True) () Nothing
+            (_, ys, _, body) = openQuant zs (quant plus [("x", ())] true (A.fname "x"))
         case ys of
-          [y] -> do
+          [(y, ())] -> do
             assertBool ("binder clashes with zs: " ++ show y) (y `notElem` zs)
             body @?= A.fname y
           _ -> assertFailure ("expected one binder, got " ++ show ys),
+      -- ⟨ + x y : True : x y ⟩，每個 annotation 都是不同的 Int。
+      --
+      -- quant 和 openQuant 只換 binder 的名字和 index，annotation 要原封不動：
+      -- binder 的 annotation 跟著 binder 走，x 被 open 成 x0 時仍是 4。
+      -- 衍生的 Foldable 依欄位順序走過所有 annotation，binder 的也算在內，
+      -- 所以用 fmap 把 type substitution 套到整棵樹時不會漏掉 binder。
+      testCase "quant and openQuant keep annotations" $ do
+        let plus = A.Lit (A.Op B.Add) (0 :: Int) Nothing
+            true = A.Lit (A.Bol True) 1 Nothing
+            x = A.Var (A.FName "x") 2 Nothing
+            y = A.Var (A.FName "y") 3 Nothing
+            q = quant plus [("x", 4), ("y", 5)] true (A.App x y Nothing)
+            (_, binders, _, body) = openQuant ["x"] q
+        foldr (:) [] q @?= [0, 4, 5, 1, 2, 3]
+        binders @?= [("x0", 4), ("y", 5)]
+        body @?= A.App (A.Var (A.FName "x0") 2 Nothing) (A.Var (A.FName "y") 3 Nothing) Nothing,
+      -- λ x → x，binder 的 annotation 是 6，body 裡 x 的 annotation 是 7。
+      --
+      -- lam 只把 x close 成 BName 0，annotation 不動。
+      -- openLam 和 openQuant 一樣，把 binder 的名字連同 annotation 一起傳回，
+      -- 可以直接交給 lam 組回去。x 被 open 成 x0 時，annotation 仍是 6。
+      testCase "lam and openLam keep annotations" $ do
+        let l = lam ("x", 6 :: Int) (A.Var (A.FName "x") 7 Nothing)
+            (binder, body) = openLam ["x"] l
+        l @?= A.Lam "x" 6 (A.Var (A.BName 0) 7 Nothing) Nothing
+        binder @?= ("x0", 6)
+        body @?= A.Var (A.FName "x0") 7 Nothing
+        lam binder body @?= A.Lam "x0" 6 (A.Var (A.BName 0) 7 Nothing) Nothing,
       -- {:
       --   inc x = x + 1
       -- :}
@@ -560,20 +588,20 @@ prettyRoundTrip input = do
   void (convert formatted)
   pure formatted
 
-convert :: Text -> IO A.Program
+convert :: Text -> IO (A.Program ())
 convert src = do
   result <- runConvert src
   case result of
     Left err -> assertFailure ("scope error: " ++ show err)
     Right prog -> return prog
 
-runConvert :: Text -> IO (Either ScopeError A.Program)
+runConvert :: Text -> IO (Either ScopeError (A.Program ()))
 runConvert src = case Parser.scanAndParse Parser.program "<test>" src of
   Left err -> assertFailure ("parse error: " ++ show err)
   Right concrete ->
     return (runExcept (evalStateT (runReaderT (toAbstract concrete) ([], [], [], False, [])) 0))
 
-lookupVal :: Text -> A.Program -> IO A.Expr
+lookupVal :: Text -> A.Program () -> IO (A.Expr ())
 lookupVal name prog =
   case [e | (n, _, Just e) <- A.vals prog, nameToText n == name] of
     [e] -> return e
