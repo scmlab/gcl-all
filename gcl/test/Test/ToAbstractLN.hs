@@ -157,6 +157,19 @@ tests =
         case result of
           Left (DuplicatedIdentifiers name _) -> name @?= "x"
           other -> assertFailure ("expected DuplicatedIdentifiers, got " ++ show other),
+      -- {:
+      --   data T = A
+      --   data T = B
+      -- :}
+      --
+      -- 兩個 data type 同名。constructor A、B 的型別都寫成 T，
+      -- 分不出是哪一個 T，所以應該報 DuplicatedIdentifiers "T"，
+      -- 而不是把兩個 T 都放進 types。
+      testCase "duplicate data type names are rejected" $ do
+        result <- runConvert (Text.unlines ["{:", "  data T = A", "  data T = B", ":}"])
+        case result of
+          Left (DuplicatedIdentifiers name _) -> name @?= "T"
+          other -> assertFailure ("expected DuplicatedIdentifiers, got " ++ show other),
       -- con P, Q : Bool
       -- { P ٭ Q }
       --
