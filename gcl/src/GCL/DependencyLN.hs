@@ -1,13 +1,14 @@
-{-# LANGUAGE FlexibleInstances #-}
-
 module GCL.DependencyLN where
 
 import Control.Monad.Except (MonadError (throwError), runExcept)
 import Control.Monad.Reader (runReaderT)
 import Control.Monad.State (evalStateT)
+import Control.Monad.Trans.Except (Except)
+import Data.Bitraversable (bimapM)
+import Data.Foldable (Foldable (foldl'))
 import Data.Graph (SCC, stronglyConnComp)
 import Data.Map as Map (Map, elems, insertWith, traverseWithKey)
-import Data.Set as Set (Set, delete, singleton, toList, union)
+import Data.Set as Set (Set, delete, difference, fromList, singleton, toList, union)
 import qualified Data.Text.IO as Text
 import GCL.Common (Free (freeVars))
 import GCL.Type2.Types (TypeError (NotInScope))
@@ -16,13 +17,10 @@ import qualified Syntax.AbstractLN as LN
 import Syntax.Common.Types (Name (Name), nameToText)
 import qualified Syntax.Concrete.Instances.ToAbstractLN as Concrete
 import qualified Syntax.Parser as Parser
-import Control.Monad.Trans.Except (Except)
-import Data.Foldable (Foldable(foldl'))
 
 {-
   Dependency resolution returns topologically sorted SCCs of type definitions,
-  constructors and functional values. Type definitions are guaranteed to appear
-  before constructors and functional values.
+  constructors and functional values.
 
   Dependency resolution assumes that identifiers are unique within their respective
   namespaces and that every constructor has an owning type, both guaranteed by
@@ -37,8 +35,8 @@ import Data.Foldable (Foldable(foldl'))
       of their constructors.
 
   1.2 Term phase
-      Resolve dependencies between constructors and functional values based
-      on the free variables of their expressions.
+      Resolve dependencies between functional values based on the free
+      variables of their expressions, excluding references to constructors.
 
       Both phases allow forward references, whose existence is validated
       after all definitions have been collected.
@@ -54,21 +52,15 @@ import Data.Foldable (Foldable(foldl'))
 
   This pass is responsible for:
   - Resolving dependencies between type definitions.
-  - Resolving dependencies between constructors and functional values.
+  - Resolving dependencies between functional values.
   - Reporting unresolved references encountered during dependency resolution.
   - Grouping mutually recursive definitions into SCCs.
 -}
 
-data Definition
-  = Type Name Int
-  | Ctor Name Type
-  | Val Name (Maybe Type) (Maybe Expr)
-  deriving (Eq, Show)
-
-data Program
-  = Program
-  {
-    defs :: [SCC Definition],
+data Program = Program
+  { types :: [SCC (Name, Int)],
+    constrs :: [(Name, Type)],
+    vals :: [SCC (Name, Maybe Type, Maybe Expr)],
     consts :: [(Name, Type)],
     vars :: [(Name, Type)],
     props :: [Expr],
@@ -88,13 +80,13 @@ type DepNode val t = (val, Name, t Name)
 
 type DepMap node = Map Name node
 
-type UnresolvedDepNode = DepNode (Maybe Definition) Set
+type UnresolvedDepNode a = DepNode (Maybe a) Set
 
-type UnresolvedDepMap = DepMap UnresolvedDepNode
+type UnresolvedDepMap a = DepMap (UnresolvedDepNode a)
 
-type ResolvedDepNode = DepNode Definition []
+type ResolvedDepNode a = DepNode a []
 
-type ResolvedDepMap = DepMap ResolvedDepNode
+type ResolvedDepMap a = DepMap (ResolvedDepNode a)
 
 type DepMonad = Except TypeError
 
@@ -104,27 +96,37 @@ evalDependencyResolution = runExcept . resolveDependency
 resolveDependency :: LN.Program -> DepMonad Program
 resolveDependency prog' = do
   let unresolvedDeps = resolveProgram prog'
-  resolvedDeps <- mapM validateDependency unresolvedDeps
-  let sccs = concatMap toTopSortedSCC resolvedDeps
-  return $ Program sccs (LN.consts prog') (LN.vars prog') (LN.props prog') (LN.prog prog') (LN.pragma prog')
+  (typeSccs, valSccs) <- bimapM validateAndToSCC validateAndToSCC unresolvedDeps
+  return $
+    Program
+      typeSccs
+      (LN.constrs prog')
+      valSccs
+      (LN.consts prog')
+      (LN.vars prog')
+      (LN.props prog')
+      (LN.prog prog')
+      (LN.pragma prog')
   where
-    toTopSortedSCC :: ResolvedDepMap -> [SCC Definition]
-    toTopSortedSCC = reverse . stronglyConnComp . Map.elems
+    validateAndToSCC :: UnresolvedDepMap a -> DepMonad [SCC a]
+    validateAndToSCC = fmap toSCC . validateDependency
 
-resolveProgram :: LN.Program -> [UnresolvedDepMap]
-resolveProgram prog' = [typeDeps, termDeps]
+    toSCC :: ResolvedDepMap a -> [SCC a]
+    toSCC = reverse . stronglyConnComp . Map.elems
+
+resolveProgram :: LN.Program -> (UnresolvedDepMap (Name, Int), UnresolvedDepMap (Name, Maybe Type, Maybe Expr))
+resolveProgram prog' = (typeDeps, termDeps)
   where
     typeDeps = foldl' resolveTypeDef mempty (types' <> constrs')
-    termDeps = foldl' resolveTermDef mempty (constrs' <> vals')
+    termDeps = foldl' (resolveValDef ctorNames) mempty (LN.vals prog')
 
-    types' = map mapType (LN.types prog')
-    constrs' = map mapCtor (LN.constrs prog')
-    vals' = map mapVal (LN.vals prog')
+    types' = map Left (LN.types prog')
+    constrs' = map Right (LN.constrs prog')
+    ctorNames = Set.fromList (map fst (LN.constrs prog'))
 
--- Type definitions must be registered first, which has to be in front of constructors.
-resolveTypeDef :: UnresolvedDepMap -> Definition -> UnresolvedDepMap
-resolveTypeDef deps def@Type {} = registerDependency def deps
-resolveTypeDef deps (Ctor name typ) = do
+resolveTypeDef :: UnresolvedDepMap (Name, Int) -> Either (Name, Int) (Name, Type) -> UnresolvedDepMap (Name, Int)
+resolveTypeDef deps (Left def@(name, _)) = registerDependency name def deps
+resolveTypeDef deps (Right (name, typ)) = do
   let ownerTyp = typeHead $ resultType typ
       freeTyps = freeVars typ
 
@@ -134,27 +136,23 @@ resolveTypeDef deps (Ctor name typ) = do
       let dependencies = Set.delete ownerTyp' freeTyps
       foldl' (flip (`addDependency` ownerTyp')) deps dependencies
     Nothing -> error ("constructor " <> show (nameToText name) <> " doesn't have any owner type")
-resolveTypeDef deps _ = deps
 
--- Constructor definitions must be registered first, which has to be in front of constructors.
-resolveTermDef :: UnresolvedDepMap -> Definition -> UnresolvedDepMap
-resolveTermDef deps def@Ctor {} =
-  registerDependency def deps
-resolveTermDef deps def@(Val name _ expr) =
-  foldl' (flip (`addDependency` name)) (registerDependency def deps) (freeVars expr)
-resolveTermDef deps _ = deps
-
--- | Registers a dependency graph node to the map. This function does not recognize
--- definition's namespace.
-registerDependency :: Definition -> UnresolvedDepMap -> UnresolvedDepMap
-registerDependency def = Map.insertWith fillSlot name (Just def, name, mempty)
+resolveValDef ::
+  Set Name ->
+  UnresolvedDepMap (Name, Maybe Type, Maybe Expr) ->
+  (Name, Maybe Type, Maybe Expr) ->
+  UnresolvedDepMap (Name, Maybe Type, Maybe Expr)
+resolveValDef ctorNames deps def@(name, _, expr) =
+  foldl' (flip (`addDependency` name)) (registerDependency name def deps) dependencies
   where
-    name :: Name
-    name = defName def
+    dependencies = freeVars expr `Set.difference` ctorNames
 
+registerDependency :: Name -> a -> UnresolvedDepMap a -> UnresolvedDepMap a
+registerDependency name def = Map.insertWith fillSlot name (Just def, name, mempty)
+  where
     fillSlot (newDef, _, _) (_, depName, ds) = (newDef, depName, ds)
 
-addDependency :: Name -> Name -> UnresolvedDepMap -> UnresolvedDepMap
+addDependency :: Name -> Name -> UnresolvedDepMap a -> UnresolvedDepMap a
 addDependency dependant dependency =
   insertWith
     ( \(_, _, newDeps) (def, depName, oldDeps) ->
@@ -163,30 +161,15 @@ addDependency dependant dependency =
     dependant
     (Nothing, dependant, Set.singleton dependency)
 
-validateDependency :: UnresolvedDepMap -> DepMonad ResolvedDepMap
+validateDependency :: UnresolvedDepMap a -> DepMonad (ResolvedDepMap a)
 validateDependency = traverseWithKey validateEntry
   where
-    validateEntry :: Name -> UnresolvedDepNode -> DepMonad ResolvedDepNode
+    validateEntry :: Name -> UnresolvedDepNode a -> DepMonad (ResolvedDepNode a)
     validateEntry name (Nothing, _, _) = throwError $ NotInScope name
     validateEntry _ (Just def, name, deps') = return (def, name, Set.toList deps')
 
--- Utilities
-
-mapType :: (Name, Int) -> Definition
-mapType (name, arity) = Type name arity
-
-mapCtor :: (Name, Type) -> Definition
-mapCtor (name, typ) = Ctor name typ
-
-mapVal :: (Name, Maybe Type, Maybe Expr) -> Definition
-mapVal (name, typ, expr) = Val name typ expr
-
-defName :: Definition -> Name
-defName (Type name _) = name
-defName (Ctor name _) = name
-defName (Val name _ _) = name
-
 -- Types
+
 -- | Gets the final result type
 resultType :: Type -> Type
 resultType (TForall _ t _) = resultType t
