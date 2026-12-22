@@ -174,7 +174,7 @@ withLocalVars xs = local ext
 --------------------------------------------------------------------------------
 
 -- | Program
-instance ToAbstract Program A.Program where
+instance ToAbstract Program (A.Program ()) where
   toAbstract (Program defns decls stmts pragmas _proofs) = do
     -- collect definitions
     let defs = allDefs defns
@@ -336,12 +336,12 @@ groupValDefns defns = case defns of
 
 desugarDefns ::
   [(Name, Maybe Type, [([Pattern], Expr)])] ->
-  AbsM [(Name, Maybe A.Type, Maybe A.Expr)]
+  AbsM [(Name, Maybe A.Type, Maybe (A.Expr ()))]
 desugarDefns = mapM desugarDefn
 
 desugarDefn ::
   (Name, Maybe Type, [([Pattern], Expr)]) ->
-  AbsM (Name, Maybe A.Type, Maybe A.Expr)
+  AbsM (Name, Maybe A.Type, Maybe (A.Expr ()))
 desugarDefn (x, t, []) = do
   t' <- traverse toAbstractSignature t
   return (x, t', Nothing)
@@ -385,7 +385,7 @@ desugarDefn (x, t, cls) = do
         <$> (A.mkPattTuple <$> mapM toAbstract ptns)
         <*> withLocalVars xs' (toAbstract body)
 
-mkLam :: [Text] -> A.Expr -> A.Expr
+mkLam :: [Text] -> A.Expr () -> A.Expr ()
 mkLam [] body = body
 mkLam (x : xs) body = A.Lam x (mkLam xs body) (maybeRangeOf body)
 
@@ -427,7 +427,7 @@ pickGlobalsC consts = partition isConst
 withRange :: (Monad m, MaybeRanged a) => (a -> m (Maybe Range -> b)) -> a -> m b
 withRange f x = ($ maybeRangeOf x) <$> f x
 
-instance ToAbstract Stmt A.Stmt where
+instance ToAbstract Stmt (A.Stmt ()) where
   toAbstract stmt = withRange toAbstract' stmt
     where
       toAbstract' (Skip _) = return A.Skip
@@ -469,7 +469,7 @@ instance ToAbstract Stmt A.Stmt where
         [Either Name Hole] ->
         [Expr] ->
         Maybe Range ->
-        AbsM [(Either A.Var A.Hole, A.Expr)]
+        AbsM [(Either A.Var A.Hole, A.Expr ())]
       handleParAssign xs es l
         | length xs /= length es = throwError (ParAssignmentMismatch l)
         | otherwise = mapM asgn (zip xs es)
@@ -516,7 +516,7 @@ assignedNames stmt = case stmt of
   where
     inGdCmd (GdCmd _ _ body) = concatMap assignedNames body
 
-instance ToAbstract GdCmd A.GdCmd where
+instance ToAbstract GdCmd (A.GdCmd ()) where
   toAbstract (GdCmd a _ b) =
     A.GdCmd
       <$> toAbstract a
@@ -590,7 +590,7 @@ instance ToAbstract TypeOp A.TBuiltIn where
 --------------------------------------------------------------------------------
 
 -- | Expressions
-instance ToAbstract Expr A.Expr where
+instance ToAbstract Expr (A.Expr ()) where
   toAbstract (Paren _ e _) = toAbstract e
   toAbstract (Lit l) = A.Lit <$> toAbstract l <*> pure (maybeRangeOf l)
   toAbstract (Var (Name x l)) =
@@ -613,7 +613,7 @@ instance ToAbstract Expr A.Expr where
       <*> pure (maybeRangeOf e)
     where
       xs' = map nameToText xs
-      toAbstractQOp :: Either ArithOp Name -> AbsM A.Expr
+      toAbstractQOp :: Either ArithOp Name -> AbsM (A.Expr ())
       toAbstractQOp qop = case qop of
         Left op' -> maybeSetRangeOf op' <$> (A.litOp <$> toAbstract op')
         Right n@(Name _ _) -> toAbstract (Const n)
@@ -624,7 +624,7 @@ instance ToAbstract Expr A.Expr where
       <*> pure (maybeRangeOf e)
   toAbstract (EHole h) = A.EHole <$> toAbstract h
 
-instance ToAbstract Chain A.Chain where
+instance ToAbstract Chain (A.Chain ()) where
   toAbstract (Pure e) = A.Pure <$> toAbstract e <*> pure (maybeRangeOf e)
   toAbstract c@(More ch op e) =
     A.More
@@ -676,7 +676,7 @@ instance ToAbstract C.ChainOp A.Op where
     (C.LT _) -> A.LT
     (C.GT _) -> A.GT
 
-instance ToAbstract CaseClause (A.Pattern, A.Expr) where
+instance ToAbstract CaseClause (A.Pattern, (A.Expr ())) where
   toAbstract (CaseClause patt _ body) = do
     noDuplicates xs
     (,)

@@ -12,7 +12,7 @@ import Syntax.Common.BuiltInOp
 import Prelude hiding (Ordering (..))
 
 -- | Constructors
-unary :: Op -> Expr -> Expr
+unary :: Op -> Expr a -> Expr a
 unary op x = App (Lit (Op op) Nothing) x (maybeRangeOf x)
 
 -- arith :: ArithOp -> Expr -> Expr -> Expr
@@ -20,14 +20,14 @@ unary op x = App (Lit (Op op) Nothing) x (maybeRangeOf x)
 --
 -- chain :: ChainOp -> Expr -> Expr -> Expr -- TODO: This might be wrong. Needs further investigation.
 -- chain op x y = Chain (More (Pure x (maybeRangeOf x <---> maybeRangeOf op)) op y (maybeRangeOf x <---> maybeRangeOf y))
-binOp :: Op -> Expr -> Expr -> Expr
+binOp :: Op -> Expr a -> Expr a -> Expr a
 binOp op e0 e1 =
   App
     (App (Lit (Op op) Nothing) e0 (maybeRangeOf e0))
     e1
     (maybeRangeOf e0 <---> maybeRangeOf e1)
 
-lt, gt, gte, lte, eqq, conj, disj, implies, add, sub :: Expr -> Expr -> Expr
+lt, gt, gte, lte, eqq, conj, disj, implies, add, sub :: Expr a -> Expr a -> Expr a
 lt = binOp LT
 gt = binOp GT
 gte = binOp GTE
@@ -39,64 +39,64 @@ implies = binOp Implies
 add = binOp Add
 sub = binOp Sub
 
-neg :: Expr -> Expr
+neg :: Expr a -> Expr a
 neg = unary Neg
 
-true :: Expr
+true :: Expr a
 true = Lit (Bol True) Nothing
 
-false :: Expr
+false :: Expr a
 false = Lit (Bol False) Nothing
 
-conjunct :: [Expr] -> Expr
+conjunct :: [Expr a] -> Expr a
 conjunct [] = true
 conjunct xs = foldl1 conj xs
 
-disjunct :: [Expr] -> Expr
+disjunct :: [Expr a] -> Expr a
 disjunct [] = false
 disjunct xs = foldl1 disj xs
 
-predEq :: Expr -> Expr -> Bool
+predEq :: Expr a -> Expr a -> Bool
 predEq = (==)
 
--- constant :: Text -> Expr
+-- constant :: Text -> Expr a
 -- constant x = Const (Name x Nothing) Nothing
 --
--- variable :: Text -> Expr
+-- variable :: Text -> Expr a
 -- variable x = Var (Name x Nothing) Nothing
 
--- nameVar :: Name -> Expr
+-- nameVar :: Name -> Expr a
 -- nameVar x = Var x Nothing
 
-litOp :: Op -> Expr
+litOp :: Op -> Expr a
 litOp op = Lit (Op op) Nothing
 
-number :: Int -> Expr
+number :: Int -> Expr a
 number n = Lit (Num n) Nothing
 
-arridx :: Expr -> Expr -> Expr
+arridx :: Expr a -> Expr a -> Expr a
 arridx arr idx =
   App (App (Lit (Op ArrIdx) Nothing) arr (maybeRangeOf arr)) idx Nothing
 
--- exists :: [Name] -> Expr -> Expr -> Expr
+-- exists :: [Name] -> Expr a -> Expr a -> Expr a
 -- exists xs ran term = Quant (Op (DisjU Nothing)) xs ran term Nothing
 --
--- forAll :: [Name] -> Expr -> Expr -> Expr
+-- forAll :: [Name] -> Expr a -> Expr a -> Expr a
 -- forAll xs ran term = Quant (Op (ConjU Nothing)) xs ran term Nothing
 
-pointsTo, sConj, sImp :: Expr -> Expr -> Expr
+pointsTo, sConj, sImp :: Expr a -> Expr a -> Expr a
 pointsTo = binOp PointsTo
 sConj = binOp SConj
 sImp = binOp SImp
 
-sconjunct :: [Expr] -> Expr
+sconjunct :: [Expr a] -> Expr a
 sconjunct [] = true
 sconjunct xs = foldl1 sConj xs
 
-pr :: Expr -> Expr -> Expr
+pr :: Expr a -> Expr a -> Expr a
 pr = binOp Pr
 
-mkTuple :: [Expr] -> Expr
+mkTuple :: [Expr a] -> Expr a
 mkTuple [] = error "SCM: for now, tuples are non-empty"
 mkTuple [x] = x
 mkTuple (x : xs) = x `pr` mkTuple xs

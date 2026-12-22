@@ -21,7 +21,7 @@ import Prelude hiding (Ordering (..))
 -- instance MaybeRanged TypeDefnCtor where
 --   maybeRangeOf (TypeDefnCtor l r) = maybeRangeOf l <---> maybeRangeOf r
 
-instance MaybeRanged Stmt where
+instance MaybeRanged (Stmt a) where
   maybeRangeOf (Skip l) = l
   maybeRangeOf (Abort l) = l
   maybeRangeOf (Assign _ l) = l
@@ -38,7 +38,7 @@ instance MaybeRanged Stmt where
 
 --  maybeRangeOf (Block _ l) = l
 
-instance MaybeRanged GdCmd where
+instance MaybeRanged (GdCmd a) where
   maybeRangeOf (GdCmd _ _ l) = l
 
 instance MaybeRanged Type where
@@ -59,7 +59,7 @@ instance MaybeRanged Type where
 --   maybeRangeOf (KFunc _ _ loc) = loc
 --   maybeRangeOf (KMetaVar _) = Nothing
 
-instance MaybeRanged Expr where
+instance MaybeRanged (Expr a) where
   maybeRangeOf (Lit _ l) = l
   maybeRangeOf (Var _ l) = l
   maybeRangeOf (Chain chain) = maybeRangeOf chain
@@ -82,7 +82,7 @@ instance MaybeRanged Expr where
 --   maybeRangeOf (FName _ l) = l
 --   maybeRangeOf (BName _ l) = l
 
-instance MaybeRanged Chain where
+instance MaybeRanged (Chain a) where
   maybeRangeOf (Pure _ l) = l
   maybeRangeOf (More _ _ _ l) = l
 
