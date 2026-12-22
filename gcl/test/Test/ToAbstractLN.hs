@@ -2,7 +2,7 @@
 
 module Test.ToAbstractLN (tests) where
 
-import Control.Monad (void)
+import Control.Monad (forM_, void)
 import Control.Monad.Except (runExcept)
 import Control.Monad.Reader (runReaderT)
 import Control.Monad.State (evalStateT)
@@ -16,7 +16,7 @@ import qualified Syntax.AbstractLN as A
 import Syntax.AbstractLN.Scope (freshIds, openQuant, quant)
 import Syntax.Common (nameToText)
 import qualified Syntax.Common.BuiltInOp as B
-import Syntax.Concrete.Instances.ToAbstractLN (ScopeError (..), toAbstract)
+import Syntax.Concrete.Instances.ToAbstractLN (ScopeError (..), emptyScopeEnv, toAbstract)
 import qualified Syntax.Parser as Parser
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -292,6 +292,36 @@ tests =
           other -> assertFailure ("expected SpecOnlyIdentifier, got " ++ show other)
         _ <- convert (Text.unlines (defs ++ ["{ y = inc y }"]))
         return (),
+      testCase "declaration types cannot use definition-block types" $ do
+        let defs = ["{:", "  data T = A", ":}"]
+        forM_ ["con x : T", "var x : T", "var xs : array [0 .. 1) of T"] $ \decl -> do
+          result <- runConvert (Text.unlines (defs ++ [decl]))
+          case result of
+            Left (SpecOnlyIdentifier "T" _) -> return ()
+            other -> assertFailure ("expected SpecOnlyIdentifier for " ++ Text.unpack decl ++ ", got " ++ show other),
+      testCase "a value definition does not put its name in type scope" $ do
+        result <- runConvert (Text.unlines ["{:", "  T = 0", ":}", "con x : T"])
+        case result of
+          Left (TypeNotInScope "T" _) -> return ()
+          other -> assertFailure ("expected TypeNotInScope, got " ++ show other),
+      testCase "declaration properties can use definition-block definitions" $ do
+        _ <-
+          convert
+            (Text.unlines ["{:", "  data T = A", "  f : T -> Int", "  f A = 1", ":}", "con x : Int { x = f A }"])
+        return (),
+      testCase "constructor patterns are usable in specifications but not in statements" $ do
+        let defs = ["{:", "  data T = A", ":}", "var y : Int"]
+        result <- runConvert (Text.unlines (defs ++ ["y := case y of", "  A -> 1"]))
+        case result of
+          Left (SpecOnlyIdentifier "A" _) -> return ()
+          other -> assertFailure ("expected SpecOnlyIdentifier, got " ++ show other)
+        _ <- convert (Text.unlines (defs ++ ["{ case A of A -> True }"]))
+        return (),
+      testCase "constructor patterns require a data constructor" $ do
+        result <- runConvert (Text.unlines ["{:", "  A = 1", "  f A = 2", ":}"])
+        case result of
+          Left (VarNotInScope "A" _) -> return ()
+          other -> assertFailure ("expected VarNotInScope, got " ++ show other),
       -- con a : Int
       -- con M : a
       --
@@ -571,7 +601,7 @@ runConvert :: Text -> IO (Either ScopeError A.Program)
 runConvert src = case Parser.scanAndParse Parser.program "<test>" src of
   Left err -> assertFailure ("parse error: " ++ show err)
   Right concrete ->
-    return (runExcept (evalStateT (runReaderT (toAbstract concrete) ([], [], [], False, [])) 0))
+    return (runExcept (evalStateT (runReaderT (toAbstract concrete) emptyScopeEnv) 0))
 
 lookupVal :: Text -> A.Program -> IO A.Expr
 lookupVal name prog =

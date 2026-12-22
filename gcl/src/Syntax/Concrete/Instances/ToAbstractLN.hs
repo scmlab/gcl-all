@@ -8,9 +8,9 @@
 
 module Syntax.Concrete.Instances.ToAbstractLN where
 
-import Control.Monad (foldM, (<=<))
+import Control.Monad (foldM, unless, (<=<))
 import Control.Monad.Except (Except, throwError)
-import Control.Monad.Reader (ReaderT (..), local, reader)
+import Control.Monad.Reader (ReaderT (..), ask, local, reader)
 import Control.Monad.State
 import Data.Bitraversable (Bitraversable (bitraverse))
 import Data.Either (lefts)
@@ -50,35 +50,31 @@ instance (ToAbstract a b) => ToAbstract [a] [b] where
 
 type AbsM a = ReaderT ScopeEnv (StateT HoleCount (Except ScopeError)) a
 
-type ScopeEnv =
-  ( [Text], -- types
-    [(Text, Int)], -- bound type variables
-    [Text], -- global identifiers in functional sections
-    Bool, -- allow lookup in the functional section?
-    [(Text, Int)] -- all the other identifiers
-  )
+data ScopeEnv = ScopeEnv
+  { functionalTypes :: [Text],
+    boundTypeVars :: [(Text, Int)],
+    functionalValues :: [Text],
+    functionalConstructors :: [Text],
+    allowFunctionalLookup :: Bool,
+    boundVars :: [(Text, Int)]
+  }
 
-types_in_scope :: ScopeEnv -> [Text]
-types_in_scope (ts, _, _, _, _) = ts
-
-tvars_in_scope :: ScopeEnv -> [(Text, Int)]
-tvars_in_scope (_, tvs, _, _, _) = tvs
-
-vars_in_scope :: ScopeEnv -> [(Text, Int)]
-vars_in_scope (_, _, _, _, env) = env
-
-vars_in_ffrag :: ScopeEnv -> [Text]
-vars_in_ffrag (_, _, _, False, _) = []
-vars_in_ffrag (_, _, fs, True, _) = fs
-
-all_vars_in_ffrag :: ScopeEnv -> [Text] -- regardless of whether lookup is allowed
-all_vars_in_ffrag (_, _, fs, _, _) = fs
+emptyScopeEnv :: ScopeEnv
+emptyScopeEnv =
+  ScopeEnv
+    { functionalTypes = [],
+      boundTypeVars = [],
+      functionalValues = [],
+      functionalConstructors = [],
+      allowFunctionalLookup = False,
+      boundVars = []
+    }
 
 type HoleCount = Int
 
 data ScopeError
   = VarNotInScope Text (Maybe Range)
-  | SpecOnlyIdentifier Text (Maybe Range) -- defined in {: :}, used outside specifications
+  | SpecOnlyIdentifier Text (Maybe Range) -- defined in {: :}, used where those names are not visible
   | TypeNotInScope Text (Maybe Range)
   | DuplicatedIdentifiers Text [Maybe Range]
   | ClauseArityMismatch Text [Maybe Range]
@@ -89,16 +85,21 @@ data ScopeError
 --------------------------------------------------------------------------------
 
 lookupType :: Text -> AbsM Bool
-lookupType t = reader ((t `elem`) . types_in_scope)
+lookupType t = reader $ \env ->
+  allowFunctionalLookup env && t `elem` functionalTypes env
 
 lookupTypeVar :: Text -> AbsM (Maybe Int)
-lookupTypeVar t = reader (lookup t . tvars_in_scope)
-
-lookupFVar :: Text -> AbsM Bool
-lookupFVar x = reader ((x `elem`) . vars_in_ffrag)
+lookupTypeVar t = reader (lookup t . boundTypeVars)
 
 lookupVar :: Text -> AbsM (Maybe Int)
-lookupVar x = reader (lookup x . vars_in_scope)
+lookupVar x = reader (lookup x . boundVars)
+
+checkFunctionalName :: (ScopeEnv -> Bool) -> Text -> Maybe Range -> AbsM ()
+checkFunctionalName isDefined x l = do
+  env <- ask
+  if isDefined env
+    then unless (allowFunctionalLookup env) (throwError (SpecOnlyIdentifier x l))
+    else throwError (VarNotInScope x l)
 
 lookupOrRaise :: Text -> Maybe Range -> AbsM A.Var
 lookupOrRaise x l = do
@@ -106,19 +107,17 @@ lookupOrRaise x l = do
   case bound of
     Just i -> return (A.BName i) -- local binders shadow globals
     Nothing -> do
-      isGlobal <- lookupFVar x
-      if isGlobal
-        then return (A.FName x)
-        else do
-          specOnly <- reader ((x `elem`) . all_vars_in_ffrag)
-          throwError (if specOnly then SpecOnlyIdentifier x l else VarNotInScope x l)
+      checkFunctionalName isDefined x l
+      pure (A.FName x)
+  where
+    isDefined env = x `elem` functionalValues env || x `elem` functionalConstructors env
 
 lookupTypeOrRaise :: Text -> Maybe Range -> AbsM ()
-lookupTypeOrRaise t l =
-  lookupType t >>= \b ->
-    if b
-      then return ()
-      else throwError (TypeNotInScope t l)
+lookupTypeOrRaise t l = do
+  isVisible <- lookupType t
+  unless isVisible $ do
+    specOnly <- reader ((t `elem`) . functionalTypes)
+    throwError (if specOnly then SpecOnlyIdentifier t l else TypeNotInScope t l)
 
 lookupTypeVarOrRaise :: Text -> Maybe Range -> AbsM A.Var
 lookupTypeVarOrRaise t l = do
@@ -126,34 +125,14 @@ lookupTypeVarOrRaise t l = do
   case bound of
     Just i -> return (A.BName i) -- bound type variables shadow type names
     Nothing -> do
-      isDefined <- lookupType t
-      if isDefined
-        then return (A.FName t)
-        else throwError (TypeNotInScope t l)
+      lookupTypeOrRaise t l
+      pure (A.FName t)
 
 inPureFragment :: AbsM a -> AbsM a
-inPureFragment = local setBit
-  where
-    setBit :: ScopeEnv -> ScopeEnv
-    setBit (ts, tvs, fs, _, vs) = (ts, tvs, fs, True, vs)
-
-withDefinedTypes :: [Text] -> AbsM a -> AbsM a
-withDefinedTypes ts = local ext
-  where
-    ext :: ScopeEnv -> ScopeEnv
-    ext (_, tvs, fs, b, vs) = (ts, tvs, fs, b, vs)
-
-withDefinedVals :: [Text] -> AbsM a -> AbsM a
-withDefinedVals fs = local ext
-  where
-    ext :: ScopeEnv -> ScopeEnv
-    ext (ts, tvs, _, b, vs) = (ts, tvs, fs, b, vs)
+inPureFragment = local (\env -> env {allowFunctionalLookup = True})
 
 withTypeVars :: [Text] -> AbsM a -> AbsM a
-withTypeVars tvs = local ext
-  where
-    ext :: ScopeEnv -> ScopeEnv
-    ext (ts, _, fs, b, vs) = (ts, zip tvs [0 ..], fs, b, vs)
+withTypeVars tvs = local (\env -> env {boundTypeVars = zip tvs [0 ..]})
 
 -- | Build a quantified type with the last binder at de Bruijn index 0.
 -- For example, converting @a -> b@ with binders @["a", "b"]@ gives
@@ -168,8 +147,7 @@ withTypeForall names body =
 withLocalVars :: [Text] -> AbsM a -> AbsM a
 withLocalVars xs = local ext
   where
-    ext :: ScopeEnv -> ScopeEnv
-    ext (ts, tvs, fs, b, vs) = (ts, tvs, fs, b, zip (xs ++ map fst vs) [0 ..])
+    ext env = env {boundVars = zip (xs ++ map fst (boundVars env)) [0 ..]}
 
 --------------------------------------------------------------------------------
 
@@ -189,50 +167,41 @@ instance ToAbstract Program A.Program where
 
     let valNames = map (\(n, _, _) -> n) vdefs
     let ts = allDefinedTypes tdefs
+    let cntrNames = [c | (_, _, ctors) <- tdefs, TypeDefnCtor c _ <- ctors]
 
-    withDefinedTypes
-      (map (nameToText . fst) ts)
-      ( do
-          -- collect declarations
-          let (consts, vars, ps) = processDecls decls
-          let (constNames, varNames) = (map fst consts, map fst vars)
-          let (glob, assertions) =
-                pickGlobalsC (map nameToText constNames) ps
-          let localVars = map nameToText (reverse (constNames ++ varNames))
+    -- collect declarations
+    let (consts, vars, ps) = processDecls decls
+    let (constNames, varNames) = (map fst consts, map fst vars)
+    let (glob, assertions) = pickGlobalsC (map nameToText constNames) ps
+    let localVars = map nameToText (reverse (constNames ++ varNames))
 
-          let cntrNames = [c | (_, _, ctors) <- tdefs, TypeDefnCtor c _ <- ctors]
-          let pureVars = map nameToText (cntrNames ++ valNames)
+    let extendScope env =
+          env
+            { functionalTypes = map (nameToText . fst) ts ++ functionalTypes env,
+              functionalValues = map nameToText valNames ++ functionalValues env,
+              functionalConstructors = map nameToText cntrNames ++ functionalConstructors env,
+              allowFunctionalLookup = False
+            }
 
-          -- collect data constructors
-          -- Array interval endpoints in constructor fields are in the functional
-          -- fragment, so they see the same names as value definitions.
-          constrs <-
-            withDefinedVals pureVars $
-              withLocalVars localVars $
-                inPureFragment (collectAllConstrs tdefs)
+    local extendScope $ withLocalVars localVars $ do
+      -- Array interval endpoints in constructor fields are in the functional
+      -- fragment, so they see the same names as value definitions.
+      constrs <- inPureFragment (collectAllConstrs tdefs)
+      noDuplicates (cntrNames ++ valNames ++ constNames ++ varNames)
 
-          noDuplicates (cntrNames ++ valNames ++ constNames ++ varNames)
+      vdefsA <- inPureFragment (desugarDefns vdefs)
+      constsA <- zip constNames <$> mapM (toAbstract . snd) consts
+      varsA <- zip varNames <$> mapM (toAbstract . snd) vars
+      globA <- inPureFragment (toAbstract glob)
 
-          withDefinedVals pureVars $
-            withLocalVars
-              localVars
-              ( do
-                  vdefsA <- inPureFragment (desugarDefns vdefs)
+      assertionsA <- inPureFragment (toAbstract assertions)
+      stmtsA <- toAbstract stmts
+      noAssignToConst (map nameToText constNames) stmts
 
-                  constsA <- zip constNames <$> mapM (toAbstract . snd) consts
-                  varsA <- zip varNames <$> mapM (toAbstract . snd) vars
-                  globA <- inPureFragment (toAbstract glob)
+      pragmasA <- toAbstract pragmas
 
-                  assertionsA <- inPureFragment (toAbstract assertions)
-                  stmtsA <- toAbstract stmts
-                  noAssignToConst (map nameToText constNames) stmts
-
-                  pragmasA <- toAbstract pragmas
-
-                  let pre = [A.Assert (A.conjunct assertionsA) Nothing | not (null assertions)]
-                  return (A.Program ts constrs vdefsA constsA varsA globA (pre ++ stmtsA) pragmasA)
-              )
-      )
+      let pre = [A.Assert (A.conjunct assertionsA) Nothing | not (null assertions)]
+      return (A.Program ts constrs vdefsA constsA varsA globA (pre ++ stmtsA) pragmasA)
 
 --------------------------------------------------------------------------------
 
@@ -692,9 +661,9 @@ instance ToAbstract Pattern A.Pattern where
   toAbstract (PattParen _ p _) = toAbstract p
   toAbstract (PattBinder x) = return $ A.PattBinder (nameToText x) (maybeRangeOf x)
   toAbstract (PattWildcard x) = return $ A.PattWildcard (rangeOf x)
-  toAbstract (PattConstructor ctor pats) =
-    A.PattConstructor (Right (nameToText ctor)) (maybeRangeOf ctor)
-      <$> mapM toAbstract pats
+  toAbstract (PattConstructor (Name ctor l) pats) = do
+    checkFunctionalName ((ctor `elem`) . functionalConstructors) ctor l
+    A.PattConstructor (Right ctor) l <$> mapM toAbstract pats
 
 instance ToAbstract Hole A.Hole where
   toAbstract (HoleQM _) = error "HoleQM should be digged before calling toAbstract"
