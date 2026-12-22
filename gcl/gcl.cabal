@@ -22,6 +22,7 @@ library
       Error
       GCL.Common
       GCL.Dependency
+      GCL.DependencyLN
       GCL.Exec
       GCL.Exec.ExecMonad
       GCL.Exec.ExNondet
