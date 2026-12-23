@@ -88,12 +88,12 @@ type ResolvedDepNode a = DepNode a []
 
 type ResolvedDepMap a = DepMap (ResolvedDepNode a)
 
-type DepMonad = Except TypeError
+type DepM = Except TypeError
 
 evalDependencyResolution :: LN.Program -> Either TypeError Program
 evalDependencyResolution = runExcept . resolveDependency
 
-resolveDependency :: LN.Program -> DepMonad Program
+resolveDependency :: LN.Program -> DepM Program
 resolveDependency prog' = do
   let unresolvedDeps = resolveProgram prog'
   (typeSccs, valSccs) <- bimapM validateAndToSCC validateAndToSCC unresolvedDeps
@@ -108,7 +108,7 @@ resolveDependency prog' = do
       (LN.prog prog')
       (LN.pragma prog')
   where
-    validateAndToSCC :: UnresolvedDepMap a -> DepMonad [SCC a]
+    validateAndToSCC :: UnresolvedDepMap a -> DepM [SCC a]
     validateAndToSCC = fmap toSCC . validateDependency
 
     toSCC :: ResolvedDepMap a -> [SCC a]
@@ -126,16 +126,12 @@ resolveProgram prog' = (typeDeps, termDeps)
 
 resolveTypeDef :: UnresolvedDepMap (Name, Int) -> Either (Name, Int) (Name, Type) -> UnresolvedDepMap (Name, Int)
 resolveTypeDef deps (Left def@(name, _)) = registerDependency name def deps
-resolveTypeDef deps (Right (name, typ)) = do
-  let ownerTyp = typeHead $ resultType typ
-      freeTyps = freeVars typ
-
-  -- ChAoS(Dep): Is this guaranteed to always have owner type?
-  case ownerTyp of
-    Just ownerTyp' -> do
-      let dependencies = Set.delete ownerTyp' freeTyps
-      foldl' (flip (`addDependency` ownerTyp')) deps dependencies
-    Nothing -> error ("constructor " <> show (nameToText name) <> " doesn't have any owner type")
+resolveTypeDef deps (Right (name, typ))
+  | Just ownerTyp' <- typeHead $ resultType typ =
+      let freeTyps = freeVars typ
+          dependencies = Set.delete ownerTyp' freeTyps
+       in foldl' (flip (`addDependency` ownerTyp')) deps dependencies
+  | otherwise = error ("Constructor '" <> show (nameToText name) <> "' doesn't have any owner type")
 
 resolveValDef ::
   Set Name ->
@@ -143,9 +139,11 @@ resolveValDef ::
   (Name, Maybe Type, Maybe Expr) ->
   UnresolvedDepMap (Name, Maybe Type, Maybe Expr)
 resolveValDef ctorNames deps def@(name, _, expr) =
-  foldl' (flip (`addDependency` name)) (registerDependency name def deps) dependencies
+  foldl' (flip (`addDependency` name)) (registerDependency name def deps) valDeps
   where
-    dependencies = freeVars expr `Set.difference` ctorNames
+    -- Discards constructors from free variables as they are not participated in
+    -- functional value's dependency resolution.
+    valDeps = freeVars expr `Set.difference` ctorNames
 
 registerDependency :: Name -> a -> UnresolvedDepMap a -> UnresolvedDepMap a
 registerDependency name def = Map.insertWith fillSlot name (Just def, name, mempty)
@@ -153,18 +151,14 @@ registerDependency name def = Map.insertWith fillSlot name (Just def, name, memp
     fillSlot (newDef, _, _) (_, depName, ds) = (newDef, depName, ds)
 
 addDependency :: Name -> Name -> UnresolvedDepMap a -> UnresolvedDepMap a
-addDependency dependant dependency =
-  insertWith
-    ( \(_, _, newDeps) (def, depName, oldDeps) ->
-        (def, depName, Set.union newDeps oldDeps)
-    )
-    dependant
-    (Nothing, dependant, Set.singleton dependency)
+addDependency dependant dependency = Map.insertWith addEdge dependant (Nothing, dependant, Set.singleton dependency)
+  where
+    addEdge (_, _, newDeps) (def, depName, oldDeps) = (def, depName, Set.union newDeps oldDeps)
 
-validateDependency :: UnresolvedDepMap a -> DepMonad (ResolvedDepMap a)
+validateDependency :: UnresolvedDepMap a -> DepM (ResolvedDepMap a)
 validateDependency = traverseWithKey validateEntry
   where
-    validateEntry :: Name -> UnresolvedDepNode a -> DepMonad (ResolvedDepNode a)
+    validateEntry :: Name -> UnresolvedDepNode a -> DepM (ResolvedDepNode a)
     validateEntry name (Nothing, _, _) = throwError $ NotInScope name
     validateEntry _ (Just def, name, deps') = return (def, name, Set.toList deps')
 
