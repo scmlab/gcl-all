@@ -22,7 +22,7 @@ instance Free Type where
   freeVars (TForall _ body _) = freeVars body
   freeVars TType = mempty
 
-instance Free Expr where
+instance Free (Expr a) where
   freeVars (Lit _ _) = mempty
   freeVars (Var var' range) = freeVarAt range var'
   freeVars (Chain chain) = freeVars chain
@@ -34,14 +34,14 @@ instance Free Expr where
   freeVars (Case scrutinee branches _) = freeVars scrutinee <> freeVars branches
   freeVars EHole {} = mempty
 
-instance Free Chain where
+instance Free (Chain a) where
   freeVars (Pure expr _) = freeVars expr
   freeVars (More chain _ expr _) = freeVars chain <> freeVars expr
 
 instance Free Pattern where
   freeVars _ = mempty
 
-instance Free Stmt where
+instance Free (Stmt a) where
   freeVars (Skip _) = mempty
   freeVars (Abort _) = mempty
   freeVars (Assign assignments _) =
@@ -58,10 +58,10 @@ instance Free Stmt where
   freeVars (HMutate address value _) = freeVars address <> freeVars value
   freeVars (Dispose address _) = freeVars address
 
-instance Free GdCmd where
+instance Free (GdCmd a) where
   freeVars (GdCmd guard body _) = freeVars guard <> freeVars body
 
-instance Free Program where
+instance Free (Program a) where
   freeVars program =
     (typeReferences `Set.difference` definedTypes)
       <> (termReferences `Set.difference` definedTerms)

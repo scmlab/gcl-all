@@ -1,3 +1,5 @@
+{-# LANGUAGE FlexibleContexts #-}
+{-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module Render.Syntax.AbstractLN where
@@ -19,7 +21,7 @@ instance Render Lit where
   render (Op op) = render op
 
 -- | Expressions
-instance Render Expr where
+instance Render (Expr ()) where
   renderPrec _ (Lit lit _) = render lit
   renderPrec _ (Var var' _) = render var'
   renderPrec ctx (Chain chain) = case chain of
@@ -28,7 +30,7 @@ instance Render Expr where
   renderPrec _ (App (App (Lit (Op ArrIdx) _) left _) right _) =
     renderIndexBase left <> "[" <> render right <> "]"
     where
-      renderIndexBase :: Expr -> Inlines
+      renderIndexBase :: Expr () -> Inlines
       renderIndexBase expr = case expr of
         Var {} -> render expr
         App (App (Lit (Op ArrIdx) _) _ _) _ _ -> render expr
@@ -104,7 +106,7 @@ instance Render Expr where
          in "  " <> (render pat' <+> "->" <+> render rhs)
   renderPrec _ (EHole hole) = render hole
 
-instance Render Chain where
+instance Render (Chain ()) where
   render (Pure expr _) = render expr
   render (More chain op right _) =
     renderedLeft <+> render op <+> renderOperand (OpHOLE op) right

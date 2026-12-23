@@ -560,20 +560,20 @@ prettyRoundTrip input = do
   void (convert formatted)
   pure formatted
 
-convert :: Text -> IO A.Program
+convert :: Text -> IO (A.Program ())
 convert src = do
   result <- runConvert src
   case result of
     Left err -> assertFailure ("scope error: " ++ show err)
     Right prog -> return prog
 
-runConvert :: Text -> IO (Either ScopeError A.Program)
+runConvert :: Text -> IO (Either ScopeError (A.Program ()))
 runConvert src = case Parser.scanAndParse Parser.program "<test>" src of
   Left err -> assertFailure ("parse error: " ++ show err)
   Right concrete ->
     return (runExcept (evalStateT (runReaderT (toAbstract concrete) ([], [], [], False, [])) 0))
 
-lookupVal :: Text -> A.Program -> IO A.Expr
+lookupVal :: Text -> A.Program () -> IO (A.Expr ())
 lookupVal name prog =
   case [e | (n, _, Just e) <- A.vals prog, nameToText n == name] of
     [e] -> return e
