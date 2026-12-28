@@ -169,6 +169,10 @@ instance ToAbstract Program A.Program where
     let ts = allDefinedTypes tdefs
     let cntrNames = [c | (_, _, ctors) <- tdefs, TypeDefnCtor c _ <- ctors]
 
+    -- Two data types with the same name are duplicates. Type names are
+    -- checked on their own, apart from the term-level names below.
+    noDuplicates (map fst ts)
+
     -- collect declarations
     let (consts, vars, ps) = processDecls decls
     let (constNames, varNames) = (map fst consts, map fst vars)
