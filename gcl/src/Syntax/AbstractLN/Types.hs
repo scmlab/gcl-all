@@ -55,15 +55,23 @@ data GdCmd a = GdCmd (Expr a) [Stmt a] (Maybe Range)
 
 --------------------------------------------------------------------------------
 
+-- NOTE: We include a annotation parameter `a` to put in type information
+-- during type inference, it will be `()` before the process.
+-- Types should be extracted with a `typeOf` (undefined for now) function
+-- so the current design is mainly concerned with avoiding repetitve
+-- calculations rather than uniformity.
+
+-- TODO: implement `typeOf`
+
 -- | Expressions
 data Expr a
   = Lit Lit a (Maybe Range)
   | Var Var a (Maybe Range)
   | Chain (Chain a) a
-  | App (Expr a) (Expr a) a (Maybe Range)
-  | Lam Text a (Expr a) (Maybe Range)
-  | Quant (Expr a) [(Text, a)] (Expr a) (Expr a) (Maybe Range)
-  | Case (Expr a) [(Pattern, Expr a)] (Maybe Range)
+  | App (Expr a) (Expr a) a (Maybe Range) -- avoid repeatedly calculating the result of apply two `Expr`s
+  | Lam Text a (Expr a) (Maybe Range) -- type of the lambda variable
+  | Quant (Expr a) [(Text, a)] (Expr a) (Expr a) (Maybe Range) -- type should be the term
+  | Case (Expr a) [(Pattern, Expr a)] (Maybe Range) -- type should be each clause
   | EHole Hole a
   deriving (Eq, Show, Generic)
 
