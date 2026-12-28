@@ -23,12 +23,12 @@ instance Free Type where
   freeVars TType = mempty
 
 instance Free (Expr a) where
-  freeVars (Lit _ _) = mempty
-  freeVars (Var var' range) = freeVarAt range var'
-  freeVars (Chain chain) = freeVars chain
-  freeVars (App f arg _) = freeVars f <> freeVars arg
+  freeVars (Lit _ _ _) = mempty
+  freeVars (Var var' _ range) = freeVarAt range var'
+  freeVars (Chain chain _) = freeVars chain
+  freeVars (App f arg _ _) = freeVars f <> freeVars arg
   -- Binder occurrences already use BName, so binder text is only a name hint.
-  freeVars (Lam _ body _) = freeVars body
+  freeVars (Lam _ _ body _) = freeVars body
   freeVars (Quant op _ range term _) =
     freeVars op <> freeVars range <> freeVars term
   freeVars (Case scrutinee branches _) = freeVars scrutinee <> freeVars branches

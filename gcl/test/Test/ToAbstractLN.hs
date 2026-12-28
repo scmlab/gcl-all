@@ -36,7 +36,7 @@ tests =
         prog <- convert (Text.unlines ["{:", "  x = 1", "  f x = x", ":}"])
         body <- lookupVal "f" prog
         case body of
-          A.Lam _ (A.Var v _) _ -> v @?= A.BName 0
+          A.Lam _ _ (A.Var v _ _) _ -> v @?= A.BName 0
           other -> assertFailure ("unexpected shape: " ++ show other),
       -- {:
       --   f 0 y = y
@@ -62,9 +62,9 @@ tests =
         prog <- convert (Text.unlines ["{:", "  f 0 y = y", ":}"])
         body <- lookupVal "f" prog
         case body of
-          A.Lam _ (A.Lam _ (A.Case scrutinee _ _) _) _ ->
+          A.Lam _ _ (A.Lam _ _ (A.Case scrutinee _ _) _) _ ->
             case scrutinee of
-              A.App (A.App (A.Lit (A.Op B.Pr) _) (A.Var v1 _) _) (A.Var v2 _) _ ->
+              A.App (A.App (A.Lit (A.Op B.Pr) _ _) (A.Var v1 _ _) _ _) (A.Var v2 _ _) _ _ ->
                 (v1, v2) @?= (A.BName 1, A.BName 0)
               other -> assertFailure ("unexpected scrutinee: " ++ show other)
           other -> assertFailure ("unexpected shape: " ++ show other),
@@ -77,7 +77,7 @@ tests =
       testCase "wildcard pattern does not shift indices in the branch body" $ do
         prog <- convert (Text.unlines ["con N : Int", "{ case N of _ -> N }"])
         case A.prog prog of
-          [A.Assert (A.Case _ [(_, A.Var v _)] _) _] -> v @?= A.BName 0
+          [A.Assert (A.Case _ [(_, A.Var v _ _)] _) _] -> v @?= A.BName 0
           other -> assertFailure ("unexpected shape: " ++ show other),
       -- {:
       --   data P = C Int Int
@@ -95,7 +95,7 @@ tests =
             (Text.unlines ["{:", "  data P = C Int Int", "  g p = case p of", "    C _ y -> y", ":}"])
         body <- lookupVal "g" prog
         case body of
-          A.Lam _ (A.Case _ [(_, A.Var v _)] _) _ -> v @?= A.BName 0
+          A.Lam _ _ (A.Case _ [(_, A.Var v _ _)] _) _ -> v @?= A.BName 0
           other -> assertFailure ("unexpected shape: " ++ show other),
       -- {:
       --   data P = C Int Int
@@ -111,7 +111,7 @@ tests =
             (Text.unlines ["{:", "  data P = C Int Int", "  g p = case p of", "    C _ _ -> 0", ":}"])
         body <- lookupVal "g" prog
         case body of
-          A.Lam _ (A.Case _ [(_, A.Lit (A.Num 0) _)] _) _ -> return ()
+          A.Lam _ _ (A.Case _ [(_, A.Lit (A.Num 0) _ _)] _) _ -> return ()
           other -> assertFailure ("unexpected shape: " ++ show other),
       -- {:
       --   f _ x = x
@@ -126,11 +126,11 @@ tests =
         prog <- convert (Text.unlines ["{:", "  f _ x = x", "  g x _ = x", ":}"])
         f <- lookupVal "f" prog
         case f of
-          A.Lam _ (A.Lam _ (A.Var v _) _) _ -> v @?= A.BName 0
+          A.Lam _ _ (A.Lam _ _ (A.Var v _ _) _) _ -> v @?= A.BName 0
           other -> assertFailure ("unexpected shape of f: " ++ show other)
         g <- lookupVal "g" prog
         case g of
-          A.Lam _ (A.Lam _ (A.Var v _) _) _ -> v @?= A.BName 1
+          A.Lam _ _ (A.Lam _ _ (A.Var v _ _) _) _ -> v @?= A.BName 1
           other -> assertFailure ("unexpected shape of g: " ++ show other),
       -- {:
       --   h x x = x
@@ -165,7 +165,7 @@ tests =
       testCase "separating conjunction stays separating" $ do
         prog <- convert (Text.unlines ["con P, Q : Bool", "{ P ٭ Q }"])
         case A.prog prog of
-          [A.Assert (A.App (A.App (A.Lit (A.Op op) _) _ _) _ _) _] -> op @?= B.SConj
+          [A.Assert (A.App (A.App (A.Lit (A.Op op) _ _) _ _ _) _ _ _) _] -> op @?= B.SConj
           other -> assertFailure ("unexpected shape: " ++ show other),
       testCase "definitions and nested guarded statements use four-space indentation" $ do
         let input =
@@ -268,9 +268,9 @@ tests =
         assertBool ("names clash with zs: " ++ show ys) (all (`notElem` zs) ys),
       testCase "openQuant returns the names it opened with" $ do
         let zs = ["x"]
-            plus = A.Lit (A.Op B.Add) Nothing
-            true = A.Lit (A.Bol True) Nothing
-            (_, ys, _, body) = openQuant zs (quant plus ["x"] true (A.fname "x"))
+            plus = A.Lit (A.Op B.Add) () Nothing
+            true = A.Lit (A.Bol True) () Nothing
+            (_, ys, _, body) = openQuant zs (quant plus ["x"] [()] true (A.fname "x"))
         case ys of
           [y] -> do
             assertBool ("binder clashes with zs: " ++ show y) (y `notElem` zs)

@@ -5,9 +5,19 @@ module Syntax.AbstractLN.Scope where
 import Control.Arrow (first, second, (***))
 import Data.Bifunctor (bimap)
 import Data.Text (Text, append, pack)
-import Documentation.SBV.Examples.ProofTools.BMC (S (x))
 import Syntax.AbstractLN.Types
-import Syntax.Common (Name (..), nameToText)
+  ( Chain (..),
+    Expr (..),
+    GdCmd (..),
+    LocallyNameless (..),
+    Pattern (..),
+    Pragma,
+    Program (Program),
+    Stmt (..),
+    Type (..),
+    Var (..),
+  )
+import Syntax.Common.Types (Name (..), nameToText)
 
 instance LocallyNameless Var where
   close xis v@(FName x) = maybe v BName (lookup x xis)
@@ -35,10 +45,10 @@ instance LocallyNameless Type where
 
 instance LocallyNameless (Expr a) where
   close _ lit@Lit {} = lit
-  close xis (Var v l) = Var (close xis v) l
-  close xis (Chain ch) = Chain (close xis ch)
-  close xis (App e0 e1 l) = App (close xis e0) (close xis e1) l
-  close xis (Lam x e l) = Lam x (close xis' e) l
+  close xis (Var v a l) = Var (close xis v) a l
+  close xis (Chain ch a) = Chain (close xis ch) a
+  close xis (App e0 e1 a l) = App (close xis e0) (close xis e1) a l
+  close xis (Lam x a e l) = Lam x a (close xis' e) l
     where
       xis' = map (second (1 +)) xis
   close xis (Quant op xs ran body l) =
@@ -55,10 +65,10 @@ instance LocallyNameless (Expr a) where
   close _ h@EHole {} = h
 
   open _ lit@Lit {} = lit
-  open ixs (Var v l) = Var (open ixs v) l
-  open ixs (Chain ch) = Chain (open ixs ch)
-  open ixs (App e0 e1 l) = App (open ixs e0) (open ixs e1) l
-  open ixs (Lam x e l) = Lam x (open ixs' e) l
+  open ixs (Var v a l) = Var (open ixs v) a l
+  open ixs (Chain ch a) = Chain (open ixs ch) a
+  open ixs (App e0 e1 a l) = App (open ixs e0) (open ixs e1) a l
+  open ixs (Lam x a e l) = Lam x a (open ixs' e) l
     where
       ixs' = map (first (1 +)) ixs
   open ixs (Quant op xs ran body l) =
@@ -150,26 +160,26 @@ openQuant :: [Text] -> Expr a -> (Expr a, [Text], Expr a, Expr a)
 openQuant zs (Quant op xs ran body _) =
   (op, xs', open ixs ran, open ixs body)
   where
-    xs' = freshIds zs xs
+    xs' = freshIds zs (map fst xs)
     ixs = zip [0 ..] (reverse xs')
 openQuant _ _ = error "open: not a Quant"
 
-quant :: Expr a -> [Text] -> Expr a -> Expr a -> Expr a
-quant op xs ran body =
-  Quant op xs (close xis ran) (close xis body) Nothing
+quant :: Expr a -> [Text] -> [a] -> Expr a -> Expr a -> Expr a
+quant op xs as ran body =
+  Quant op (zip xs as) (close xis ran) (close xis body) Nothing
   where
     xis = zip (reverse xs) [0 ..]
 
 -- lambda
 
 openLam :: [Text] -> Expr a -> (Text, Expr a)
-openLam zs (Lam x e _) = (x', open [(0, x')] e)
+openLam zs (Lam x _ e _) = (x', open [(0, x')] e)
   where
     x' = fresh zs x
 openLam _ _ = error "open: not a Lam"
 
-lam :: Text -> Expr a -> Expr a
-lam x e = Lam x (close [(x, 0)] e) Nothing
+lam :: Text -> a -> Expr a -> Expr a
+lam x a e = Lam x a (close [(x, 0)] e) Nothing
 
 openLams :: [Text] -> Expr a -> ([Text], Expr a)
 openLams zs e =
@@ -179,14 +189,12 @@ openLams zs e =
     xs' = freshIds zs xs
 
 unwindLam :: Expr a -> ([Text], Expr a)
-unwindLam (Lam x e _) = first (x :) (unwindLam e)
+unwindLam (Lam x _ e _) = first (x :) (unwindLam e)
 unwindLam e = ([], e)
 
-lams :: [Text] -> Expr a -> Expr a
+lams :: [(Text, a)] -> Expr a -> Expr a
 lams [] e = e
-lams (x : xs) e = Lam x (close [(x, 0)] (lams xs e)) Nothing
-
--- Forall in Type
+lams ((x, a) : xs) e = Lam x a (close [(x, 0)] (lams xs e)) Nothing
 
 openTForall :: [Text] -> Type -> ([Text], Type)
 openTForall zs (TForall xs t _) =

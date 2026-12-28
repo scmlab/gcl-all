@@ -60,23 +60,23 @@ instance MaybeRanged Type where
 --   maybeRangeOf (KMetaVar _) = Nothing
 
 instance MaybeRanged (Expr a) where
-  maybeRangeOf (Lit _ l) = l
-  maybeRangeOf (Var _ l) = l
-  maybeRangeOf (Chain chain) = maybeRangeOf chain
-  maybeRangeOf (App _ _ l) = l
-  maybeRangeOf (Lam _ _ l) = l
+  maybeRangeOf (Lit _ _ l) = l
+  maybeRangeOf (Var _ _ l) = l
+  maybeRangeOf (Chain chain _) = maybeRangeOf chain
+  maybeRangeOf (App _ _ _ l) = l
+  maybeRangeOf (Lam _ _ _ l) = l
   maybeRangeOf (Quant _ _ _ _ l) = l
   maybeRangeOf (Case _ _ l) = l
-  maybeRangeOf (EHole h) = maybeRangeOf h
+  maybeRangeOf (EHole h _) = maybeRangeOf h
 
-  justSetRange l (Lit t _) = Lit t (Just l)
-  justSetRange l (Var v _) = Var v (Just l)
-  justSetRange l (Chain chain) = Chain (justSetRange l chain)
-  justSetRange l (App e0 e1 _) = App e0 e1 (Just l)
-  justSetRange l (Lam x e _) = Lam x e (Just l)
+  justSetRange l (Lit t a _) = Lit t a (Just l)
+  justSetRange l (Var v a _) = Var v a (Just l)
+  justSetRange l (Chain chain a) = Chain (justSetRange l chain) a
+  justSetRange l (App e0 e1 a _) = App e0 e1 a (Just l)
+  justSetRange l (Lam x a e _) = Lam x a e (Just l)
   justSetRange l (Quant op xs ran trm _) = Quant op xs ran trm (Just l)
   justSetRange l (Case m cls _) = Case m cls (Just l)
-  justSetRange l (EHole h) = EHole (justSetRange l h)
+  justSetRange l (EHole h a) = EHole (justSetRange l h) a
 
 -- instance MaybeRanged Var where
 --   maybeRangeOf (FName _ l) = l

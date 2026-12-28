@@ -387,7 +387,7 @@ desugarDefn (x, t, cls) = do
 
 mkLam :: [Text] -> A.Expr () -> A.Expr ()
 mkLam [] body = body
-mkLam (x : xs) body = A.Lam x (mkLam xs body) (maybeRangeOf body)
+mkLam (x : xs) body = A.Lam x () (mkLam xs body) (maybeRangeOf body)
 
 notWildcard :: Name -> Bool
 notWildcard (Name "" _) = False -- Hack: isBinder turns a wildcard parameter into Name "".
@@ -592,22 +592,22 @@ instance ToAbstract TypeOp A.TBuiltIn where
 -- | Expressions
 instance ToAbstract Expr (A.Expr ()) where
   toAbstract (Paren _ e _) = toAbstract e
-  toAbstract (Lit l) = A.Lit <$> toAbstract l <*> pure (maybeRangeOf l)
+  toAbstract (Lit l) = A.Lit <$> toAbstract l <*> pure () <*> pure (maybeRangeOf l)
   toAbstract (Var (Name x l)) =
-    A.Var <$> lookupOrRaise x l <*> pure l
+    A.Var <$> lookupOrRaise x l <*> pure () <*> pure l
   toAbstract (Const (Name x l)) =
-    A.Var <$> lookupOrRaise x l <*> pure l
-  toAbstract (Op op) = A.Lit . A.Op <$> toAbstract op <*> pure (maybeRangeOf op)
-  toAbstract (Chain ch) = A.Chain <$> toAbstract ch
+    A.Var <$> lookupOrRaise x l <*> pure () <*> pure l
+  toAbstract (Op op) = A.Lit . A.Op <$> toAbstract op <*> pure () <*> pure (maybeRangeOf op)
+  toAbstract (Chain ch) = A.Chain <$> toAbstract ch <*> pure ()
   toAbstract e@(Arr arr _ i _) =
     maybeSetRangeOf e <$> (A.arridx <$> toAbstract arr <*> toAbstract i)
   toAbstract e@(App e0 e1) =
-    A.App <$> toAbstract e0 <*> toAbstract e1 <*> pure (maybeRangeOf e)
+    A.App <$> toAbstract e0 <*> toAbstract e1 <*> pure () <*> pure (maybeRangeOf e)
   toAbstract e@(Quant _ op xs _ ran _ bod _) = do
     noDuplicates xs
     A.Quant
       <$> toAbstractQOp op
-      <*> pure xs'
+      <*> pure (map (,()) xs')
       <*> withLocalVars (reverse xs') (toAbstract ran)
       <*> withLocalVars (reverse xs') (toAbstract bod)
       <*> pure (maybeRangeOf e)
@@ -622,7 +622,7 @@ instance ToAbstract Expr (A.Expr ()) where
       <$> toAbstract m
       <*> toAbstract cls
       <*> pure (maybeRangeOf e)
-  toAbstract (EHole h) = A.EHole <$> toAbstract h
+  toAbstract (EHole h) = A.EHole <$> toAbstract h <*> pure ()
 
 instance ToAbstract Chain (A.Chain ()) where
   toAbstract (Pure e) = A.Pure <$> toAbstract e <*> pure (maybeRangeOf e)
@@ -676,7 +676,7 @@ instance ToAbstract C.ChainOp A.Op where
     (C.LT _) -> A.LT
     (C.GT _) -> A.GT
 
-instance ToAbstract CaseClause (A.Pattern, (A.Expr ())) where
+instance ToAbstract CaseClause (A.Pattern, A.Expr ()) where
   toAbstract (CaseClause patt _ body) = do
     noDuplicates xs
     (,)

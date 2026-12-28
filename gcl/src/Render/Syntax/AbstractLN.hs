@@ -22,22 +22,22 @@ instance Render Lit where
 
 -- | Expressions
 instance Render (Expr ()) where
-  renderPrec _ (Lit lit _) = render lit
-  renderPrec _ (Var var' _) = render var'
-  renderPrec ctx (Chain chain) = case chain of
+  renderPrec _ (Lit lit _ _) = render lit
+  renderPrec _ (Var var' _ _) = render var'
+  renderPrec ctx (Chain chain _) = case chain of
     Pure e _ -> renderPrec ctx e
     More _ op _ _ -> parensIf ctx (Just op) (render chain)
-  renderPrec _ (App (App (Lit (Op ArrIdx) _) left _) right _) =
+  renderPrec _ (App (App (Lit (Op ArrIdx) _ _) left _ _) right _ _) =
     renderIndexBase left <> "[" <> render right <> "]"
     where
       renderIndexBase :: Expr () -> Inlines
       renderIndexBase expr = case expr of
         Var {} -> render expr
-        App (App (Lit (Op ArrIdx) _) _ _) _ _ -> render expr
+        App (App (Lit (Op ArrIdx) _ _) _ _ _) _ _ _ -> render expr
         _ -> parensE (render expr)
-  renderPrec _ (App (App (Lit (Op Pr) _) left _) right _) =
+  renderPrec _ (App (App (Lit (Op Pr) _ _) left _ _) right _ _) =
     parensE ((render left <> ",") <+> render right)
-  renderPrec ctx (App expr@(App (Lit (Op op) _) left _) right _) = case classify op of
+  renderPrec ctx (App expr@(App (Lit (Op op) _ _) left _ _) right _ _) = case classify op of
     (fixity, _)
       | fixity `elem` [Infix, InfixL, InfixR] ->
           parensIf ctx (Just op) $
@@ -47,14 +47,14 @@ instance Render (Expr ()) where
     _ ->
       parensIf ctx Nothing $
         renderPrec HOLEApp expr <+> renderPrec AppHOLE right
-  renderPrec ctx (App (Lit (Op op) _) operand _) = case classify op of
+  renderPrec ctx (App (Lit (Op op) _ _) operand _ _) = case classify op of
     (Prefix, _) -> parensIf ctx (Just op) $ render op <+> renderPrec (OpHOLE op) operand
     (Postfix, _) -> parensIf ctx (Just op) $ renderPrec (HOLEOp op) operand <+> render op
     _ -> error "erroneous syntax given to render"
-  renderPrec ctx (App f e _) =
+  renderPrec ctx (App f e _ _) =
     -- should only be normal applications
     parensIf ctx Nothing $ renderPrec HOLEApp f <+> renderPrec AppHOLE e
-  renderPrec ctx (Lam name expr range) =
+  renderPrec ctx (Lam name _ expr range) =
     case ctx of
       NoContext -> body
       _ -> parensE body
@@ -67,7 +67,7 @@ instance Render (Expr ()) where
         | name == "_" || name == "" = "arg"
         | otherwise = name
       avoid = Set.toList (freeVarsT expr)
-      (binder, opened) = openLam avoid (Lam preferredName expr range)
+      (binder, opened) = openLam avoid (Lam preferredName () expr range)
       body = "λ" <+> render binder <+> "→" <+> render opened
   renderPrec _ expr@(Quant {}) =
     "⟨"
@@ -82,7 +82,7 @@ instance Render (Expr ()) where
       (opExpr, xs, r, t) = openQuant [] expr
 
       op = case opExpr of
-        Lit op' _ -> op'
+        Lit op' _ _ -> op'
         _ -> error "Not a supported quantifier operator"
 
       -- ChAoS(Render): Incorrect symbol for Mul?
@@ -104,7 +104,7 @@ instance Render (Expr ()) where
         let (binders, rhs) = openCaseBranch [] branch
             pat' = renameBinders binders pat
          in "  " <> (render pat' <+> "->" <+> render rhs)
-  renderPrec _ (EHole hole) = render hole
+  renderPrec _ (EHole hole _) = render hole
 
 instance Render (Chain ()) where
   render (Pure expr _) = render expr
@@ -118,9 +118,9 @@ instance Render (Chain ()) where
         More {} -> render chain
 
       -- A chain with no operators is transparent to precedence.
-      renderOperand ctx (Chain (Pure expr _)) = renderOperand ctx expr
+      renderOperand ctx (Chain (Pure expr _) _) = renderOperand ctx expr
       -- Preserve a nested chain as a separate operand, as in a = (b = c).
-      renderOperand _ expr@(Chain (More {})) = parensE (render expr)
+      renderOperand _ expr@(Chain (More {}) _) = parensE (render expr)
       renderOperand ctx expr = renderPrec ctx expr
 
 instance Render Hole where

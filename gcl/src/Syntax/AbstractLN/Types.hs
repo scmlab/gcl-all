@@ -57,26 +57,26 @@ data GdCmd a = GdCmd (Expr a) [Stmt a] (Maybe Range)
 
 -- | Expressions
 data Expr a
-  = Lit Lit (Maybe Range)
-  | Var Var (Maybe Range)
-  | Chain (Chain a)
-  | App (Expr a) (Expr a) (Maybe Range)
-  | Lam Text (Expr a) (Maybe Range)
-  | Quant (Expr a) [Text] (Expr a) (Expr a) (Maybe Range)
+  = Lit Lit a (Maybe Range)
+  | Var Var a (Maybe Range)
+  | Chain (Chain a) a
+  | App (Expr a) (Expr a) a (Maybe Range)
+  | Lam Text a (Expr a) (Maybe Range)
+  | Quant (Expr a) [(Text, a)] (Expr a) (Expr a) (Maybe Range)
   | Case (Expr a) [(Pattern, Expr a)] (Maybe Range)
-  | EHole Hole
+  | EHole Hole a
   deriving (Eq, Show, Generic)
 
 data Chain a = Pure (Expr a) (Maybe Range) | More (Chain a) Op (Expr a) (Maybe Range)
   deriving (Eq, Show, Generic)
 
-var :: Var -> Expr a
-var v = Var v Nothing
+var :: Var -> Expr ()
+var v = Var v () Nothing
 
-fname :: Text -> Expr a
+fname :: Text -> Expr ()
 fname x = var (FName x)
 
-bname :: Int -> Expr a
+bname :: Int -> Expr ()
 bname i = var (BName i)
 
 --------------------------------------------------------------------------------
