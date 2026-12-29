@@ -1,17 +1,28 @@
-# PR checks
+# Checks for PRs, and again for main after each merge, because a PR does not
+# have to be up to date with main when it is merged.
 #
 #   check-format    ──┐
 #   check-build     ──┼── run in parallel, block PR merges on failure
 #   check-extension ──┘
 #
-name: PR
+# The ruleset of main requires these job names. Do not add a `paths` filter:
+# a required check that never runs blocks the PR forever.
+#
+# Only amd64 is checked here. dev-image.yml also runs the tests on arm64 before
+# it publishes a new development image.
+#
+name: Check
 
 on:
   pull_request:
     branches: ['main']
+  push:
+    branches: ['main']
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # One group per PR, so that a new push cancels the outdated run.
+  # On main, every push has its own group and always gets checked.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -32,9 +43,10 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
-          target: build-artifacts
-          cache-from: type=gha,scope=build-amd64
-          cache-to: type=gha,mode=max,scope=build-amd64
+          target: check
+          # Read only: dev-image.yml writes it. A PR that changes the
+          # development image builds the changed stages itself.
+          cache-from: type=registry,ref=ghcr.io/scmlab/gcl-dev:buildcache-amd64
 
   check-extension:
     runs-on: ubuntu-latest
@@ -48,5 +60,5 @@ jobs:
           node-version: 24
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run compile
+      - run: pnpm run package # compiles first
       - run: pnpm run test:node

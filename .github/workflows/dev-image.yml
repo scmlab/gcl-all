@@ -1,15 +1,24 @@
 # https://docs.github.com/en/actions/use-cases-and-examples/publishing-packages/publishing-docker-images
 #
-# Build and publish gcl-dev on push to main / workflow_dispatch on main:
+# Build and publish gcl-dev when something it is built from changes on main:
 #   build-images (amd64) ──┐
 #                          ├── merge-manifests
 #   build-images (arm64) ──┘
 #
-name: Build and Push
+# Run it by hand on main after the base image has changed under the same tag.
+#
+name: Development image
 
 on:
   push:
     branches: ['main']
+    paths:
+      # Everything in the repository that determines the image.
+      - 'Dockerfile'
+      - 'gcl/stack.yaml'
+      - 'gcl/stack.yaml.lock'
+      - 'gcl/package.yaml'
+      - '.github/workflows/dev-image.yml'
   workflow_dispatch:
 
 concurrency:
@@ -47,6 +56,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Publish only an environment in which gcl builds and passes its tests.
+      # check.yml does not ensure that: it only covers amd64, and it does not
+      # run when this workflow is started by hand.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: check
+          platforms: ${{ matrix.platform }}
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-${{ matrix.suffix }}
+
       # Build GCL-DEV
       - uses: docker/build-push-action@v6
         id: build-gcl-dev
@@ -54,8 +73,9 @@ jobs:
           context: .
           target: gcl-dev
           platforms: ${{ matrix.platform }}
-          cache-from: type=gha,scope=build-${{ matrix.suffix }}
-          cache-to: type=gha,mode=max,scope=build-${{ matrix.suffix }}
+          # Kept next to the image. check.yml reads the amd64 one.
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-${{ matrix.suffix }}
+          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-${{ matrix.suffix }},mode=max
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest for gcl-dev
