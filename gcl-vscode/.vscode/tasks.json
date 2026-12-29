@@ -18,6 +18,21 @@
         }
       }
     },
+    // Installs the current gcl to ~/.local/bin, so that the extension never
+    // runs an outdated one. Takes about a second when nothing has changed.
+    {
+      "label": "stack-install",
+      "type": "shell",
+      // --no-run-tests still compiles the tests, like a plain "stack build".
+      // "stack install gcl:exe:gcl" leaves them out, which is a different
+      // configuration: after a code change, switching between that and
+      // "stack build" recompiles every module.
+      "command": "stack install --no-run-tests",
+      "options": {
+        "cwd": "${workspaceFolder}/../gcl"
+      },
+      "problemMatcher": []
+    },
     {
       "label": "npm-run-watch",
       "type": "npm",
@@ -32,6 +47,17 @@
         "isDefault": true
       },
       "dependsOn": ["npm-install"]
+    },
+    // The preLaunchTask in launch.json. VS Code skips a preLaunchTask that is
+    // still running, dependencies included. So it must not be npm-run-watch,
+    // which would run stack-install only for the first launch.
+    {
+      "label": "prepare-launch",
+      // npm-run-watch goes first, so that the extension is compiled even if
+      // stack-install fails and you choose "Debug Anyway".
+      "dependsOn": ["npm-run-watch", "stack-install"],
+      "dependsOrder": "sequence",
+      "problemMatcher": []
     }
   ]
 }
