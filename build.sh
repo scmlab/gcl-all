@@ -9,6 +9,7 @@ env
 
 echo "==== build gcl:"
 source $HOME/.ghcup/env
+export PATH="$HOME/.local/bin:$PATH" # z3, for the tests
 cd gcl
 time stack setup
 time stack build --only-dependencies

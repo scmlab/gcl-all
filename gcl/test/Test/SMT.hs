@@ -2,7 +2,6 @@
 
 module Test.SMT (tests) where
 
-import Data.List (isInfixOf)
 import Data.Text (Text)
 import GCL.SMT.Proof (evaluateAsString)
 import GCL.WP.Types (PO (..))
@@ -14,7 +13,7 @@ import Test.Tasty.HUnit
 -- The timeout is for regressions, which would compute a huge power.
 tests :: TestTree
 tests =
-  localOption (mkTimeout 10000000) $
+  localOption (mkTimeout 30000000) $
     testGroup
       "SMT exponents"
       [ testCase "negative exponents are unknown" $ do
@@ -45,15 +44,14 @@ tests =
     negative = "Unknown.\n\nThe SMT solver cannot handle negative exponents."
     tooLarge = "Unknown.\n\nThe SMT solver cannot handle exponents larger than 1000."
 
--- | CI runs the tests without z3. There, getting as far as starting the solver
---   has to be enough.
+-- | Needs z3 on the PATH. Without it, the result is an error, not a proof.
 assertProved :: String -> Assertion
-assertProved result =
-  assertBool result (result == "Q.E.D." || "Unable to locate executable for Z3" `isInfixOf` result)
+assertProved = (@?= "Q.E.D.")
 
--- | The SMT result of the only proof obligation of a program.
+-- | The SMT result of the only proof obligation of a program. The solver gets
+--   more time than in the server, so that a slow CI machine does not time out.
 prove :: Text -> IO String
 prove text = case loadAndDig "test.gcl" text of
   Right (_, Right fs)
-    | [po] <- fsProofObligations fs -> evaluateAsString 2000 (fsGlobalProps fs) (poPred po)
+    | [po] <- fsProofObligations fs -> evaluateAsString 10000 (fsGlobalProps fs) (poPred po)
   _ -> assertFailure "expected a program with one proof obligation"

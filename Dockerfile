@@ -34,18 +34,7 @@ RUN . $HOME/.ghcup/env && stack build --only-dependencies && rm -rf /tmp/cache-b
 
 
 #
-# Builds the gcl binary and the VSCode extension .vsix.
-# This is an intermediate stage - only artifacts are extracted, the stage itself is discarded.
-#
-FROM prebuilt-haskell-dependencies AS build-artifacts
-USER vscode
-COPY --chown=vscode:vscode . /workspaces/gcl-all
-WORKDIR                      /workspaces/gcl-all
-RUN bash -x build.sh
-
-
-#
-# Fetches the z3 SMT solver, used by gcl at runtime (via sbv).
+# Fetches the z3 SMT solver, used by gcl at runtime (via sbv) and by its tests.
 # Only the single `z3` executable + its MIT LICENSE are extracted.
 # Arch is selected from TARGETARCH so the same Dockerfile builds x64 and arm64.
 # Uses Ubuntu 24.04 for curl/unzip and glibc compatibility with the downloaded
@@ -65,6 +54,19 @@ RUN case "$TARGETARCH" in \
       "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VER}/${Z3_DIR}.zip" && \
     unzip -j /tmp/z3.zip "${Z3_DIR}/bin/z3" "${Z3_DIR}/LICENSE.txt" -d /z3 && \
     test -f /z3/LICENSE.txt && /z3/z3 --version
+
+
+#
+# Builds the gcl binary and the VSCode extension .vsix.
+# This is an intermediate stage - only artifacts are extracted, the stage itself is discarded.
+#
+FROM prebuilt-haskell-dependencies AS build-artifacts
+USER vscode
+# build.sh runs the tests, which need z3.
+COPY --from=z3fetch --chown=vscode:vscode /z3/z3 /home/vscode/.local/bin/z3
+COPY --chown=vscode:vscode . /workspaces/gcl-all
+WORKDIR                      /workspaces/gcl-all
+RUN bash -x build.sh
 
 
 #
