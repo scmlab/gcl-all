@@ -57,25 +57,12 @@ RUN case "$TARGETARCH" in \
 
 
 #
-# Builds the gcl binary and the VSCode extension .vsix.
-# This is an intermediate stage - only artifacts are extracted, the stage itself is discarded.
-#
-FROM prebuilt-haskell-dependencies AS build-artifacts
-USER vscode
-# build.sh runs the tests, which need z3.
-COPY --from=z3fetch --chown=vscode:vscode /z3/z3 /home/vscode/.local/bin/z3
-COPY --chown=vscode:vscode . /workspaces/gcl-all
-WORKDIR                      /workspaces/gcl-all
-RUN bash -x build.sh
-
-
-#
 # Builds ormolu, the Haskell formatter checked by CI.
 # There is no official aarch64-linux release binary, so it is built from source.
 # 0.8.0.2 is the newest release that builds with GHC 9.8 (0.8.1.0 and later
 # need ghc-lib-parser 9.14, i.e. GHC >= 9.10). ghc-lib-parser is pinned to the
 # version in the official release binaries; the index state pins the rest.
-# Keep ORMOLU_VER in sync with the run-ormolu version in .github/workflows/PR.yml.
+# Keep ORMOLU_VER in sync with the run-ormolu version in .github/workflows/check.yml.
 # Only the stripped ormolu executable (~75MB) is extracted. CABAL_DIR (~2GB)
 # is removed in the same RUN to keep the cabal store out of the layer cache.
 #
@@ -97,11 +84,24 @@ RUN . $HOME/.ghcup/env && \
 
 
 #
-# Development image for gcl developers.
-# Includes a prebuilt gcl binary for testing.
+# Development image for gcl developers, published by .github/workflows/dev-image.yml.
+# It has no gcl on purpose: Ctrl+F5 builds it from the checkout. So the image
+# depends only on this file and on the package files copied above, and is
+# republished only when one of them changes.
 #
 FROM prebuilt-haskell-dependencies AS gcl-dev
-COPY --from=build-artifacts --chown=vscode:vscode /home/vscode/.local/bin/gcl /home/vscode/.local/bin/
 COPY --from=z3fetch --chown=vscode:vscode /z3/z3          /home/vscode/.local/bin/z3
 COPY --from=z3fetch --chown=vscode:vscode /z3/LICENSE.txt /home/vscode/.local/share/z3/LICENSE.txt
 COPY --from=ormolu-build --chown=vscode:vscode /home/vscode/.local/bin/ormolu /home/vscode/.local/bin/
+
+
+#
+# Builds gcl and runs its tests in the development image.
+# Only for CI (check.yml and dev-image.yml), never published.
+#
+FROM gcl-dev AS check
+USER vscode
+COPY --chown=vscode:vscode gcl /workspaces/gcl-all/gcl
+WORKDIR                        /workspaces/gcl-all/gcl
+# The tests look for z3 on PATH. stack.yaml makes "stack build" run them.
+RUN . $HOME/.ghcup/env && export PATH="$HOME/.local/bin:$PATH" && stack build

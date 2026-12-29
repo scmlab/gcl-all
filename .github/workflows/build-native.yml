@@ -73,8 +73,8 @@ jobs:
       # No dependency cache on purpose. This workflow only runs on v* tags (and
       # manual dispatch); Actions caches are ref-scoped, so one tag's run cannot
       # read another tag's cache — the cache would never be reused, only consume
-      # the repo's shared 10 GB budget and compete with the frequent Docker
-      # workflow's cache. A cold (~20-min) build per release is acceptable.
+      # the repo's shared 10 GB budget. A cold (~20-min) build per release is
+      # acceptable.
 
       # Build ONLY the `gcl` executable (its library dependency comes along).
       # Targeting the exe component on purpose skips the test suite, which
