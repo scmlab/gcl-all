@@ -17,8 +17,8 @@ For development or testing unreleased source, use this repository's Dev Containe
    - select the file "gcl-all.code-workspace"
    - click "Open Workspace"
 3. Open a ".hs" file in gcl/src and click "Manually via PATH" (this will set `haskell.manageHLS` to PATH). Important: Do **NOT** select "Automatically via GHCup"!
-4. Open a vscode terminal in `gcl/` and run "stack install" to update ~/.local/bin/gcl
-5. Press `Ctrl + F5` to launch the extension + LSP server in a new window
+4. Press `Ctrl + F5` to launch the extension + LSP server in a new window
+   - this first runs "stack install" in `gcl/` to update ~/.local/bin/gcl, which takes a minute or more the first time
 
 
 ## SMT settings
