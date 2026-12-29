@@ -156,24 +156,24 @@ instance (LocallyNameless a) => LocallyNameless [a] where
 
 -- quantification
 
-openQuant :: [Text] -> Expr a -> (Expr a, [Text], Expr a, Expr a)
+openQuant :: [Text] -> Expr a -> (Expr a, [(Text, a)], Expr a, Expr a)
 openQuant zs (Quant op xs ran body _) =
-  (op, xs', open ixs ran, open ixs body)
+  (op, zip xs' as, open ixs ran, open ixs body)
   where
-    xs' = freshIds zs (map fst xs)
+    (xs', as) = first (freshIds zs) (unzip xs)
     ixs = zip [0 ..] (reverse xs')
 openQuant _ _ = error "open: not a Quant"
 
-quant :: Expr a -> [Text] -> [a] -> Expr a -> Expr a -> Expr a
-quant op xs as ran body =
-  Quant op (zip xs as) (close xis ran) (close xis body) Nothing
+quant :: Expr a -> [(Text, a)] -> Expr a -> Expr a -> Expr a
+quant op xs ran body =
+  Quant op xs (close xis ran) (close xis body) Nothing
   where
-    xis = zip (reverse xs) [0 ..]
+    xis = zip (reverse (map fst xs)) [0 ..]
 
 -- lambda
 
-openLam :: [Text] -> Expr a -> (Text, Expr a)
-openLam zs (Lam x _ e _) = (x', open [(0, x')] e)
+openLam :: [Text] -> Expr a -> (Text, a, Expr a)
+openLam zs (Lam x a e _) = (x', a, open [(0, x')] e)
   where
     x' = fresh zs x
 openLam _ _ = error "open: not a Lam"
@@ -181,15 +181,15 @@ openLam _ _ = error "open: not a Lam"
 lam :: Text -> a -> Expr a -> Expr a
 lam x a e = Lam x a (close [(x, 0)] e) Nothing
 
-openLams :: [Text] -> Expr a -> ([Text], Expr a)
+openLams :: [Text] -> Expr a -> ([(Text, a)], Expr a)
 openLams zs e =
-  (xs', open (zip [0 ..] (reverse xs')) e')
+  (xs', open (zip [0 ..] (reverse (map fst xs'))) e')
   where
     (xs, e') = unwindLam e
-    xs' = freshIds zs xs
+    xs' = uncurry zip $ first (freshIds zs) (unzip xs)
 
-unwindLam :: Expr a -> ([Text], Expr a)
-unwindLam (Lam x _ e _) = first (x :) (unwindLam e)
+unwindLam :: Expr a -> ([(Text, a)], Expr a)
+unwindLam (Lam x a e _) = first ((x, a) :) (unwindLam e)
 unwindLam e = ([], e)
 
 lams :: [(Text, a)] -> Expr a -> Expr a
