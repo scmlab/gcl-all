@@ -1,5 +1,6 @@
-# Native (non-Docker) build of the `gcl` Haskell LSP binary for the four
-# platforms the VS Code extension needs to ship:
+# Builds the VS Code extension (.vsix) with its own `gcl` and z3 for the four
+# platforms we ship. Each platform builds natively (no Docker) and runs the gcl
+# tests first:
 #
 #   build (linux-amd64)   ─┐
 #   build (linux-arm64)   ─┤
@@ -9,12 +10,15 @@
 #
 # Modeled on the existing gcl/.github/workflows/test-*.yaml, consolidated
 # into a single cross-platform matrix.
-name: Build native
+name: Build extension
 
 on:
   workflow_dispatch:
   push:
     tags: ['v*']
+  # Try out changes to this file before they are merged. Nothing is released.
+  pull_request:
+    paths: ['.github/workflows/build-extension.yml']
 
 # Least privilege at the top level; only the release job escalates to write.
 permissions:
@@ -70,22 +74,54 @@ jobs:
           enable-stack: true
           stack-version: 'latest'
 
-      # No dependency cache on purpose. This workflow only runs on v* tags (and
-      # manual dispatch); Actions caches are ref-scoped, so one tag's run cannot
-      # read another tag's cache — the cache would never be reused, only consume
-      # the repo's shared 10 GB budget. A cold (~20-min) build per release is
-      # acceptable.
+      # No dependency cache on purpose. This workflow mostly runs on v* tags, and
+      # Actions caches are ref-scoped, so one tag's run cannot read another tag's
+      # cache — the cache would never be reused, only consume the repo's shared
+      # 10 GB budget. A cold (~20-min) build per release is acceptable.
 
-      # Build ONLY the `gcl` executable (its library dependency comes along).
-      # Targeting the exe component on purpose skips the test suite, which
-      # stack.yaml would otherwise compile/run (`build.test: true`) and which
-      # has known-failing cases (see gcl/failed_test_cases.md).
+      # The z3 for the VSIX, fetched first because the tests use it too.
+      - name: Download z3
+        shell: bash
+        working-directory: gcl-vscode
+        run: |
+          mkdir -p bin
+
+          # Bundle the matching z3 solver binary + its MIT license into the VSIX.
+          # The extension sets SBV_Z3 to the selected Z3 executable when spawning
+          # gcl (bundled in this bin/ directory by default; see src/client.ts).
+          # z3.exe on Windows is standalone (libz3.dll is only for API bindings),
+          # so the exe alone suffices. Mirrors the z3fetch stage in the Dockerfile.
+          # Download into the working dir (not /tmp) to dodge MSYS path
+          # translation when invoking the native 7z on the Windows runner.
+          curl -fsSL -o z3.zip \
+            "https://github.com/Z3Prover/z3/releases/download/z3-4.16.0/${{ matrix.z3Asset }}.zip"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            # Use 7z (already on the Windows runner); unzip isn't guaranteed there.
+            7z e z3.zip "${{ matrix.z3Asset }}/bin/${{ matrix.z3Bin }}" \
+                 "${{ matrix.z3Asset }}/LICENSE.txt" -obin -y
+          else
+            unzip -j z3.zip "${{ matrix.z3Asset }}/bin/${{ matrix.z3Bin }}" \
+                 "${{ matrix.z3Asset }}/LICENSE.txt" -d bin
+            chmod +x "bin/${{ matrix.z3Bin }}"
+          fi
+          rm -f z3.zip
+          mv bin/LICENSE.txt bin/z3-LICENSE.txt
+
       # --no-system-ghc --install-ghc: ignore any GHC on PATH and let stack
       # install the resolver's GHC (with its bundled toolchain).
-      # --copy-bins --local-bin-path dist: drop the binary into gcl/dist.
-      - name: Build gcl executable
+      # --local-bin-path dist: drop the binary into gcl/dist.
+      # --no-run-tests: compile the tests too, but run them in the next step.
+      - name: Build gcl
         working-directory: gcl
-        run: stack build gcl:exe:gcl --no-system-ghc --install-ghc --copy-bins --local-bin-path dist
+        run: stack install --no-run-tests --no-system-ghc --install-ghc --local-bin-path dist
+
+      # A failure on any platform stops the release, which needs all of them.
+      - name: Test gcl
+        working-directory: gcl
+        run: stack test --no-system-ghc --install-ghc
+        env:
+          # The same z3, passed the same way as the extension does.
+          SBV_Z3: ${{ github.workspace }}/gcl-vscode/bin/${{ matrix.z3Bin }}
 
       - name: Package
         id: package
@@ -126,30 +162,8 @@ jobs:
         run: |
           corepack enable
           pnpm install --frozen-lockfile
-          mkdir -p bin
+          # z3 is already in bin/.
           cp "../gcl/dist/${{ matrix.bin }}" "bin/${{ matrix.bin }}"
-
-          # Bundle the matching z3 solver binary + its MIT license into the VSIX.
-          # The extension sets SBV_Z3 to the selected Z3 executable when spawning
-          # gcl (bundled in this bin/ directory by default; see src/client.ts).
-          # z3.exe on Windows is standalone (libz3.dll is only for API bindings),
-          # so the exe alone suffices. Mirrors the z3fetch stage in the Dockerfile.
-          # Download into the working dir (not /tmp) to dodge MSYS path
-          # translation when invoking the native 7z on the Windows runner.
-          curl -fsSL -o z3.zip \
-            "https://github.com/Z3Prover/z3/releases/download/z3-4.16.0/${{ matrix.z3Asset }}.zip"
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            # Use 7z (already on the Windows runner); unzip isn't guaranteed there.
-            7z e z3.zip "${{ matrix.z3Asset }}/bin/${{ matrix.z3Bin }}" \
-                 "${{ matrix.z3Asset }}/LICENSE.txt" -obin -y
-          else
-            unzip -j z3.zip "${{ matrix.z3Asset }}/bin/${{ matrix.z3Bin }}" \
-                 "${{ matrix.z3Asset }}/LICENSE.txt" -d bin
-            chmod +x "bin/${{ matrix.z3Bin }}"
-          fi
-          rm -f z3.zip
-          mv bin/LICENSE.txt bin/z3-LICENSE.txt
-
           pnpm run compile
           pnpm exec vsce package \
             --target "${{ matrix.vsceTarget }}" \
@@ -163,7 +177,7 @@ jobs:
           path: gcl-vscode/gcl-vscode-${{ matrix.vsceTarget }}.vsix
           if-no-files-found: error
 
-  # Runs once, only on a v* tag, after all three build jobs succeed. Collects
+  # Runs once, only on a v* tag, after all build jobs succeed. Collects
   # every artifact and publishes them to the tag's GitHub Release using the
   # runner's built-in `gh` CLI (no third-party release action).
   release:
