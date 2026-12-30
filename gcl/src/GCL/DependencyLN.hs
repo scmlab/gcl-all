@@ -15,6 +15,7 @@ import GCL.Type2.Types (TypeError (NotInScope))
 import Syntax.AbstractLN hiding (Program)
 import qualified Syntax.AbstractLN as LN
 import Syntax.Common.Types (Name (Name), nameToText)
+import Syntax.Concrete.Instances.ToAbstractLN (emptyScopeEnv)
 import qualified Syntax.Concrete.Instances.ToAbstractLN as Concrete
 import qualified Syntax.Parser as Parser
 
@@ -60,11 +61,11 @@ import qualified Syntax.Parser as Parser
 data Program = Program
   { types :: [SCC (Name, Int)],
     constrs :: [(Name, Type)],
-    vals :: [SCC (Name, Maybe Type, Maybe Expr)],
+    vals :: [SCC (Name, Maybe Type, Maybe (Expr ()))],
     consts :: [(Name, Type)],
     vars :: [(Name, Type)],
-    props :: [Expr],
-    prog :: [Stmt],
+    props :: [Expr ()],
+    prog :: [Stmt ()],
     pragma :: [Pragma]
   }
   deriving (Eq, Show)
@@ -90,10 +91,10 @@ type ResolvedDepMap a = DepMap (ResolvedDepNode a)
 
 type DepM = Except TypeError
 
-evalDependencyResolution :: LN.Program -> Either TypeError Program
+evalDependencyResolution :: LN.Program () -> Either TypeError Program
 evalDependencyResolution = runExcept . resolveDependency
 
-resolveDependency :: LN.Program -> DepM Program
+resolveDependency :: LN.Program () -> DepM Program
 resolveDependency prog' = do
   let unresolvedDeps = resolveProgram prog'
   (typeSccs, valSccs) <- bimapM validateAndToSCC validateAndToSCC unresolvedDeps
@@ -114,7 +115,7 @@ resolveDependency prog' = do
     toSCC :: ResolvedDepMap a -> [SCC a]
     toSCC = reverse . stronglyConnComp . Map.elems
 
-resolveProgram :: LN.Program -> (UnresolvedDepMap (Name, Int), UnresolvedDepMap (Name, Maybe Type, Maybe Expr))
+resolveProgram :: LN.Program () -> (UnresolvedDepMap (Name, Int), UnresolvedDepMap (Name, Maybe Type, Maybe (Expr ())))
 resolveProgram prog' = (typeDeps, termDeps)
   where
     typeDeps = foldl' resolveTypeDef mempty (types' <> constrs')
@@ -135,9 +136,9 @@ resolveTypeDef deps (Right (name, typ))
 
 resolveValDef ::
   Set Name ->
-  UnresolvedDepMap (Name, Maybe Type, Maybe Expr) ->
-  (Name, Maybe Type, Maybe Expr) ->
-  UnresolvedDepMap (Name, Maybe Type, Maybe Expr)
+  UnresolvedDepMap (Name, Maybe Type, Maybe (Expr ())) ->
+  (Name, Maybe Type, Maybe (Expr ())) ->
+  UnresolvedDepMap (Name, Maybe Type, Maybe (Expr ()))
 resolveValDef ctorNames deps def@(name, _, expr) =
   foldl' (flip (`addDependency` name)) (registerDependency name def deps) valDeps
   where
@@ -183,7 +184,7 @@ testDep path = do
   case Parser.scanAndParse Parser.program path source of
     Left err -> print err
     Right concrete -> do
-      let conversion = runReaderT (Concrete.toAbstract concrete) ([], [], [], False, [])
+      let conversion = runReaderT (Concrete.toAbstract concrete) emptyScopeEnv
       case runExcept (evalStateT conversion 0) of
         Left err -> print err
         Right abstract -> either print print (evalDependencyResolution abstract)
