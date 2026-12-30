@@ -21,13 +21,13 @@ evalSMTProofs fs = do
   -- All proof obligations share one time budget and configuration snapshot.
   let deadline = toInteger started + smtTimeoutMs config * 1000000
   let defnEnv = fsDefinitions fs
-  let tryReduce = either id id . reduceAll (smtReductionLimit config) defnEnv
-  let reducedGlobalProps = map tryReduce (fsGlobalProps fs)
+  let reduce = reduceAll (smtReductionLimit config) defnEnv
+  let reducedGlobalProps = map (either id id . reduce) (fsGlobalProps fs)
   po <-
     mapM
       ( \po -> do
           -- Display reductions must not affect the starting point for SMT.
-          let reducedPred = tryReduce (poPred po)
+          let reducedPred = reduce (poPred po)
           now <- liftIO getMonotonicTimeNSec
           let remainingMs = (deadline - toInteger now) `div` 1000000
           smtResult <- liftIO $ evaluateAsString remainingMs reducedGlobalProps reducedPred

@@ -22,7 +22,7 @@ test = do
   case result of
     Left err -> print $ show err
     Right typed -> do
-      result' <- evaluateAsString 2000 [] typed
+      result' <- evaluateAsString 2000 [] (Right typed)
       print result'
 
 simpleLoad :: FilePath -> Text.Text -> IO (Either Error T.Expr)

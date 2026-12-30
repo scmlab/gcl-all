@@ -10,6 +10,7 @@ import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (runExceptT)
 import Control.Monad.Trans.State.Lazy (evalStateT, get, put)
+import Data.Either (isLeft)
 import qualified Data.Map as Map
 import Data.Maybe (isJust, isNothing)
 import Data.SBV
@@ -41,6 +42,7 @@ import Data.SBV.Dynamic
     svPlus,
     svRem,
     svTimes,
+    svTrue,
     svUNeg,
     svUninterpreted,
   )
@@ -73,12 +75,14 @@ runProof timeoutMs expr =
     toBool :: SVal -> SBool
     toBool = SBV
 
--- | A non-positive millisecond budget skips the solver entirely.
-evaluateAsString :: Integer -> [T.Expr] -> T.Expr -> IO String -- XXX: merging `Either` to a `String` is probably a bad idea
-evaluateAsString timeoutMs globalProps expr
+-- | The last argument is a result of 'reduceAll': 'Left' means that its
+--   definitions are not fully unfolded. Global properties contain none.
+--   A non-positive millisecond budget skips the solver entirely.
+evaluateAsString :: Integer -> [T.Expr] -> Either T.Expr T.Expr -> IO String -- XXX: merging `Either` to a `String` is probably a bad idea
+evaluateAsString timeoutMs globalProps reduced
   | timeoutMs <= 0 = return "Timeout"
   | otherwise = do
-      let (expr', stripped) = stripImplies (Op.implies (Op.conjunct globalProps) expr)
+      let (expr', stripped) = stripImplies (Op.implies (Op.conjunct globalProps) (either id id reduced))
       result <- runProof timeoutMs expr'
       return $ case result of
         Left err -> "Unknown.\n\n" <> err
@@ -87,6 +91,10 @@ evaluateAsString timeoutMs globalProps expr
           -- A counterexample may rely on an assumption that was stripped.
           | stripped && show proofResult /= "Q.E.D." ->
               "Unknown.\n\nSome hypotheses were omitted\
+              \, and the result does not establish whether the original proof obligation holds."
+          -- The solver takes a definition that is left for an arbitrary value.
+          | isLeft reduced && show proofResult /= "Q.E.D." ->
+              "Unknown.\n\nSome definitions were not fully unfolded\
               \, and the result does not establish whether the original proof obligation holds."
           | otherwise -> show proofResult
 
@@ -113,8 +121,11 @@ stripExpr expr
 stripExpr expr = (expr, False)
 
 hasStripTarget :: T.Expr -> Bool
-hasStripTarget = anyExpr (\e -> unsupportedQuantifier e || isApplication e || unsupportedPower e)
+hasStripTarget = anyExpr (\e -> unsupportedClauses e || unsupportedQuantifier e || isApplication e || unsupportedPower e)
   where
+    unsupportedClauses (T.Case _ clauses _) = isJust (clausesError clauses)
+    unsupportedClauses _ = False
+
     unsupportedQuantifier (T.Quant op _ _ _ _) = isNothing (quantifierKind op)
     unsupportedQuantifier _ = False
 
@@ -205,7 +216,51 @@ instance ProofBuilder T.Expr where
         ALL -> svNot condVal `svOr` exprVal
         EX -> condVal `svAnd` exprVal
       _ -> throwError $ "Not a valid quantifier expression"
+  buildProof (T.Case scrutinee clauses _) = do
+    mapM_ throwError (clausesError clauses)
+    value <- buildProof scrutinee
+    branches <- mapM (buildClause value) clauses
+    -- The first match wins. The clauses are exhaustive, so the last one needs no guard.
+    return $ SVal $ snd $ foldr1 (\(guard', body) (_, rest) -> (guard', svIte guard' body rest)) branches
   buildProof expr = throwError $ "Unsupported expression: " ++ show expr
+
+-- | When a clause applies, and its body. A binder stands for the scrutinee.
+buildClause :: SValue -> T.CaseClause -> BuildState (SVal, SVal)
+buildClause value (T.CaseClause pattern' body) = case pattern' of
+  A.PattLit lit -> do
+    guard' <- lift2' svEqual value (convert lit)
+    (,) <$> asVal guard' <*> bodyVal
+  A.PattWildcard _ -> (,) svTrue <$> bodyVal
+  A.PattBinder name -> do
+    outer <- Map.lookup name <$> get
+    get >>= put . Map.insert name value
+    body' <- bodyVal
+    -- Restore only this name: keep the free variables found in the body.
+    get >>= put . Map.alter (const outer) name
+    return (svTrue, body')
+  _ -> throwError unsupportedPattern
+  where
+    bodyVal = buildProof body >>= asVal
+
+-- | Why the clauses are not supported, or 'Nothing' if they are.
+clausesError :: [T.CaseClause] -> Maybe String
+clausesError clauses
+  | not (all supported patterns) = Just unsupportedPattern
+  | any irrefutable patterns || all (\b -> A.PattLit (A.Bol b) `elem` patterns) [True, False] = Nothing
+  | otherwise = Just "The SMT solver cannot handle a case expression that does not cover every value."
+  where
+    patterns = [pattern' | T.CaseClause pattern' _ <- clauses]
+
+    supported (A.PattLit (A.Chr _)) = False
+    supported (A.PattLit _) = True
+    supported pattern' = irrefutable pattern'
+
+    irrefutable (A.PattBinder _) = True
+    irrefutable (A.PattWildcard _) = True
+    irrefutable _ = False
+
+unsupportedPattern :: String
+unsupportedPattern = "The SMT solver cannot handle this kind of pattern."
 
 genVariable :: Quantifier -> C.Name -> A.Type -> BuildState SValue
 genVariable quant name@(C.Name t _) ty = do
