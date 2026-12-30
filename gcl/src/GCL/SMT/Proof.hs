@@ -206,11 +206,14 @@ instance ProofBuilder T.Expr where
     quant <- case quantifierKind opExpr of
       Just supported -> return supported
       Nothing -> throwError "Unsupported quantifier."
-    originalVars <- get
-    forM_ bounds (uncurry (genVariable quant))
-    condExpr' <- buildProof condExpr
-    expr' <- buildProof expr
-    put originalVars
+    (condExpr', expr') <- withBinders (map fst bounds) $ do
+      forM_ bounds $ \(name, ty) -> do
+        variable <- genVariable quant name ty
+        case variable of
+          SVal _ -> return ()
+          -- Uninterpreted functions with the same name are the same function.
+          SFunc _ -> throwError "The SMT solver cannot handle quantifiers over functions."
+      (,) <$> buildProof condExpr <*> buildProof expr
     case (condExpr', expr') of
       (SVal condVal, SVal exprVal) -> return $ convert $ case quant of
         ALL -> svNot condVal `svOr` exprVal
@@ -231,13 +234,9 @@ buildClause value (T.CaseClause pattern' body) = case pattern' of
     guard' <- lift2' svEqual value (convert lit)
     (,) <$> asVal guard' <*> bodyVal
   A.PattWildcard _ -> (,) svTrue <$> bodyVal
-  A.PattBinder name -> do
-    outer <- Map.lookup name <$> get
+  A.PattBinder name -> withBinders [name] $ do
     get >>= put . Map.insert name value
-    body' <- bodyVal
-    -- Restore only this name: keep the free variables found in the body.
-    get >>= put . Map.alter (const outer) name
-    return (svTrue, body')
+    (,) svTrue <$> bodyVal
   _ -> throwError unsupportedPattern
   where
     bodyVal = buildProof body >>= asVal
@@ -261,6 +260,18 @@ clausesError clauses
 
 unsupportedPattern :: String
 unsupportedPattern = "The SMT solver cannot handle this kind of pattern."
+
+-- | Run an action in the scope of these binders, which hide outer variables of
+--   the same name. Free variables that the action meets first are kept, so that
+--   later occurrences refer to the same ones.
+withBinders :: [C.Name] -> BuildState a -> BuildState a
+withBinders names action = do
+  outer <- get
+  put (foldr Map.delete outer names)
+  result <- action
+  inner <- get
+  put (foldr (\name -> Map.alter (const (Map.lookup name outer)) name) inner names)
+  return result
 
 genVariable :: Quantifier -> C.Name -> A.Type -> BuildState SValue
 genVariable quant name@(C.Name t _) ty = do

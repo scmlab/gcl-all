@@ -14,7 +14,7 @@ import Test.Tasty (TestTree, localOption, mkTimeout, testGroup)
 import Test.Tasty.HUnit
 
 tests :: TestTree
-tests = testGroup "SMT" [exponents, cases]
+tests = testGroup "SMT" [exponents, cases, binders]
 
 -- The timeout is for regressions, which would compute a huge power.
 exponents :: TestTree
@@ -92,6 +92,26 @@ cases =
       "con N : Int\n{:\nsum : Int -> Int\nsum n = case n of\n    0 -> 0\n    m -> m + sum (m - 1)\n:}\n{ " <> before <> " }\nskip\n{ " <> after <> " }"
     notCovered = "Unknown.\n\nThe SMT solver cannot handle a case expression that does not cover every value."
     unfinished = "Unknown.\n\nSome definitions were not fully unfolded, and the result does not establish whether the original proof obligation holds."
+
+binders :: TestTree
+binders =
+  testGroup
+    "binders"
+    [ testCase "a quantifier hides a variable of the same name" $ do
+        prove "var i : Int\n{ i = 0 }\nskip\n{ ⟨ ∀ i : True : i = 0 ⟩ }" >>= assertFalsifiable
+        prove "var i : Int\n{ i = 5 }\nskip\n{ ⟨ ∀ i : i > 0 : i > 0 ⟩ ∧ i = 5 }" >>= assertProved
+        prove "var i : Int\n{ ⟨ ∃ i : True : i = 0 ⟩ }\nskip\n{ i = 0 }" >>= assertFalsifiable,
+      testCase "a quantifier hides an outer binder of the same name" $ do
+        prove "{ True }\nskip\n{ ⟨ ∀ i : i = 0 : ⟨ ∀ i : True : i = 0 ⟩ ⟩ }" >>= assertFalsifiable
+        prove "var a : Int\n{ a > 5 }\nskip\n{ case a of\n    1 -> True\n    i -> ⟨ ∀ i : True : i = a ⟩ }" >>= assertFalsifiable,
+      testCase "a quantifier in a definition hides a variable of the same name" $
+        prove "var i : Int\n{:\nallEq : Int -> Bool\nallEq n = ⟨ ∀ i : True : i + 0 = n ⟩\n:}\n{ i = 0 }\nskip\n{ allEq 0 }" >>= assertFalsifiable,
+      testCase "quantifiers over functions are unknown" $
+        prove "var f : Int -> Int\n{ True }\nskip\n{ ¬ (f 0 = 0) ∨ ⟨ ∀ f : True : f 0 = 0 ⟩ }"
+          >>= (@?= "Unknown.\n\nThe SMT solver cannot handle quantifiers over functions."),
+      testCase "a variable first seen in a quantifier is the same one outside" $
+        prove "var x : Int\n{ ⟨ ∃ j : j = 0 : x = 0 ⟩ }\nskip\n{ x = 0 }" >>= assertProved
+    ]
 
 -- | Needs z3 on the PATH. Without it, the result is an error, not a proof.
 assertProved :: String -> Assertion
