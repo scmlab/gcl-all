@@ -16,9 +16,11 @@ on:
   workflow_dispatch:
   push:
     tags: ['v*']
-  # Try out changes to this file before they are merged. Nothing is released.
+  # Try out changes to these files before they are merged. Nothing is released.
   pull_request:
-    paths: ['.github/workflows/build-extension.yml']
+    paths:
+      - '.github/workflows/build-extension.yml'
+      - 'gcl-vscode/test/smoke.cjs'
 
 # Least privilege at the top level; only the release job escalates to write.
 permissions:
@@ -169,6 +171,21 @@ jobs:
             --target "${{ matrix.vsceTarget }}" \
             --skip-license --no-dependencies \
             -o "gcl-vscode-${{ matrix.vsceTarget }}.vsix"
+
+      # The gcl tests do not run the packaged gcl itself, so prove something with
+      # it. Uses the files from the VSIX, so that a missing one is noticed.
+      - name: Test the packaged gcl and z3
+        shell: bash
+        working-directory: gcl-vscode
+        run: |
+          VSIX="gcl-vscode-${{ matrix.vsceTarget }}.vsix"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z x "$VSIX" -ounpacked -y
+          else
+            unzip -q "$VSIX" -d unpacked
+          fi
+          BIN=unpacked/extension/bin
+          node test/smoke.cjs "$BIN/${{ matrix.bin }}" "$BIN/${{ matrix.z3Bin }}"
 
       - name: Upload VSIX artifact
         uses: actions/upload-artifact@v7
