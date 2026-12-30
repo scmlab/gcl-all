@@ -11,8 +11,9 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (runExceptT)
 import Control.Monad.Trans.State.Lazy (evalStateT, get, put)
 import Data.Either (isLeft)
+import Data.List (find, inits, nubBy)
 import qualified Data.Map as Map
-import Data.Maybe (isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.SBV
   ( Kind (KBool, KChar, KUnbounded),
     SBool,
@@ -123,7 +124,7 @@ stripExpr expr = (expr, False)
 hasStripTarget :: T.Expr -> Bool
 hasStripTarget = anyExpr (\e -> unsupportedClauses e || unsupportedQuantifier e || isApplication e || unsupportedPower e)
   where
-    unsupportedClauses (T.Case _ clauses _) = isJust (clausesError clauses)
+    unsupportedClauses (T.Case _ clauses _) = isJust (clausesError (reachable clauses))
     unsupportedClauses _ = False
 
     unsupportedQuantifier (T.Quant op _ _ _ _) = isNothing (quantifierKind op)
@@ -173,7 +174,7 @@ anyExpr predicate expr =
     T.Quant op _ condition body _ -> any visit [op, condition, body]
     T.ArrIdx array index _ -> visit array || visit index
     T.ArrUpd array index value _ -> any visit [array, index, value]
-    T.Case value clauses _ -> visit value || any (\(T.CaseClause _ body) -> visit body) clauses
+    T.Case value clauses _ -> visit value || any (\(T.CaseClause _ body) -> visit body) (reachable clauses)
     T.Subst body redexes -> visit body || any (visit . snd) redexes
     _ -> False
   where
@@ -219,7 +220,8 @@ instance ProofBuilder T.Expr where
         ALL -> svNot condVal `svOr` exprVal
         EX -> condVal `svAnd` exprVal
       _ -> throwError $ "Not a valid quantifier expression"
-  buildProof (T.Case scrutinee clauses _) = do
+  buildProof (T.Case scrutinee allClauses _) = do
+    let clauses = reachable allClauses
     mapM_ throwError (clausesError clauses)
     value <- buildProof scrutinee
     branches <- mapM (buildClause value) clauses
@@ -240,6 +242,13 @@ buildClause value (T.CaseClause pattern' body) = case pattern' of
   _ -> throwError unsupportedPattern
   where
     bodyVal = buildProof body >>= asVal
+
+-- | The clauses that can apply: up to where they cover every value, without
+--   repeated patterns.
+reachable :: [T.CaseClause] -> [T.CaseClause]
+reachable clauses = fromMaybe distinct (find (isNothing . clausesError) (inits distinct))
+  where
+    distinct = nubBy (\(T.CaseClause p _) (T.CaseClause q _) -> p == q) clauses
 
 -- | Why the clauses are not supported, or 'Nothing' if they are.
 clausesError :: [T.CaseClause] -> Maybe String

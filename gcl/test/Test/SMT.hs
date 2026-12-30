@@ -68,6 +68,16 @@ cases =
         prove (caseOfA "a = 0" ["0 -> 1", "1 -> 1"] "= 1") >>= (@?= notCovered)
         prove "var p : Bool\n{ p }\nskip\n{ case p of\n    True -> True }" >>= (@?= notCovered)
         prove "var a : Int\n{ (case a of\n    0 -> 1) = 1 && a > 5 }\nskip\n{ a > 3 }" >>= assertProved,
+      testCase "clauses that never apply are ignored" $ do
+        prove "var x, y : Int\n{ True }\nskip\n{ (case x > y of\n    True -> 1\n    False -> 1\n    _ -> 2^(-1)) = 1 }" >>= assertProved
+        prove (caseOfA "True" ["0 -> 1", "n -> 1", "5 -> 2^(-1)"] "= 1") >>= assertProved
+        prove (caseOfA "True" ["0 -> 1", "n -> 2", "5 -> 2^(-1)"] "= 1") >>= assertFalsifiable
+        prove "var a : Int\n{ (case a of\n    0 -> 1\n    n -> n\n    _ -> 2^(-1)) = 7 }\nskip\n{ a = 7 }" >>= assertProved
+        prove (caseOfA "True" ["0 -> 1", "0 -> 2^(-1)", "_ -> 1"] "= 1") >>= assertProved
+        -- The definition uses up the only step, so the case is not reduced.
+        proveWithin 1 "var x : Int\nvar c : Char\n{:\nt : Bool\nt = True\n:}\n{ t ∧ (case c of\n    _ -> x\n    'a' -> 0) = 7 }\nskip\n{ x = 7 }" >>= assertProved
+        -- The unsupported clause comes first here, so it does apply.
+        prove (caseOfA "True" ["0 -> 2^(-1)", "_ -> 1"] "= 1") >>= (@?= "Unknown.\n\nThe SMT solver cannot handle negative exponents."),
       testCase "constructor patterns are unknown" $
         prove "{:\ndata Color = Red | Green\nf : Color -> Int\nf c = case c of\n    Red -> 0\n    Green -> 1\n:}\n{ True }\nskip\n{ f Red = 0 }"
           >>= (@?= "Unknown.\n\nThe SMT solver cannot handle this kind of pattern."),
