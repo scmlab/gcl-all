@@ -270,11 +270,12 @@ tests =
         let zs = ["x"]
             plus = A.Lit (A.Op B.Add) () Nothing
             true = A.Lit (A.Bol True) () Nothing
-            (_, ys, _, body) = openQuant zs (quant plus ["x"] [()] true (A.fname "x"))
+            (_, ys, _, body) = openQuant zs (quant plus [("x", ())] true (A.fname "x"))
         case ys of
           [y] -> do
-            assertBool ("binder clashes with zs: " ++ show y) (y `notElem` zs)
-            body @?= A.fname y
+            let y' = fst y
+            assertBool ("binder clashes with zs: " ++ show y') (y' `notElem` zs)
+            body @?= A.fname y'
           _ -> assertFailure ("expected one binder, got " ++ show ys),
       -- {:
       --   inc x = x + 1

@@ -67,12 +67,12 @@ instance Render (Expr ()) where
         | name == "_" || name == "" = "arg"
         | otherwise = name
       avoid = Set.toList (freeVarsT expr)
-      (binder, opened) = openLam avoid (Lam preferredName () expr range)
+      (binder, _, opened) = openLam avoid (Lam preferredName () expr range)
       body = "λ" <+> render binder <+> "→" <+> render opened
   renderPrec _ expr@(Quant {}) =
     "⟨"
       <+> renderQOp op
-      <+> horzE (map render xs)
+      <+> horzE (map (render . fst) xs)
       <+> ":"
       <+> render r
       <+> ":"
