@@ -15,6 +15,7 @@ on:
     paths:
       # Everything in the repository that determines the image.
       - 'Dockerfile'
+      - 'download-z3.sh'
       - 'gcl/stack.yaml'
       - 'gcl/stack.yaml.lock'
       - 'gcl/package.yaml'

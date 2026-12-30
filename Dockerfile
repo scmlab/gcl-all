@@ -35,25 +35,15 @@ RUN . $HOME/.ghcup/env && stack build --only-dependencies && rm -rf /tmp/cache-b
 
 #
 # Fetches the z3 SMT solver, used by gcl at runtime (via sbv) and by its tests.
-# Only the single `z3` executable + its MIT LICENSE are extracted.
-# Arch is selected from TARGETARCH so the same Dockerfile builds x64 and arm64.
 # Uses Ubuntu 24.04 for curl/unzip and glibc compatibility with the downloaded
-# binaries. `z3 --version` verifies that the executable can run.
+# binary, which the script runs once to check it.
 #
 FROM mcr.microsoft.com/devcontainers/base:ubuntu-24.04 AS z3fetch
 # TARGETARCH is auto-populated by BuildKit from the target platform
 # (amd64 / arm64) -- declared, not assigned. Requires BuildKit (the default).
 ARG TARGETARCH
-ARG Z3_VER=4.16.0
-RUN case "$TARGETARCH" in \
-      amd64) Z3_DIR=z3-${Z3_VER}-x64-glibc-2.39   ;; \
-      arm64) Z3_DIR=z3-${Z3_VER}-arm64-glibc-2.38 ;; \
-      *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
-    esac && \
-    curl -fsSL -o /tmp/z3.zip \
-      "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VER}/${Z3_DIR}.zip" && \
-    unzip -j /tmp/z3.zip "${Z3_DIR}/bin/z3" "${Z3_DIR}/LICENSE.txt" -d /z3 && \
-    test -f /z3/LICENSE.txt && /z3/z3 --version
+COPY download-z3.sh /tmp/
+RUN bash /tmp/download-z3.sh "linux-$TARGETARCH" /z3
 
 
 #
@@ -90,8 +80,8 @@ RUN . $HOME/.ghcup/env && \
 # republished only when one of them changes.
 #
 FROM prebuilt-haskell-dependencies AS gcl-dev
-COPY --from=z3fetch --chown=vscode:vscode /z3/z3          /home/vscode/.local/bin/z3
-COPY --from=z3fetch --chown=vscode:vscode /z3/LICENSE.txt /home/vscode/.local/share/z3/LICENSE.txt
+COPY --from=z3fetch --chown=vscode:vscode /z3/z3             /home/vscode/.local/bin/z3
+COPY --from=z3fetch --chown=vscode:vscode /z3/z3-LICENSE.txt /home/vscode/.local/share/z3/LICENSE.txt
 COPY --from=ormolu-build --chown=vscode:vscode /home/vscode/.local/bin/ormolu /home/vscode/.local/bin/
 
 

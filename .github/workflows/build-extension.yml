@@ -21,6 +21,7 @@ on:
     paths:
       - '.github/workflows/build-extension.yml'
       - 'gcl-vscode/test/smoke.cjs'
+      - 'download-z3.sh'
 
 # Least privilege at the top level; only the release job escalates to write.
 permissions:
@@ -42,25 +43,21 @@ jobs:
             target: linux-amd64
             bin: gcl
             vsceTarget: linux-x64
-            z3Asset: z3-4.16.0-x64-glibc-2.39
             z3Bin: z3
           - os: ubuntu-24.04-arm    # Linux on ARM (aarch64)
             target: linux-arm64
             bin: gcl
             vsceTarget: linux-arm64
-            z3Asset: z3-4.16.0-arm64-glibc-2.38
             z3Bin: z3
           - os: macos-15            # Apple Silicon (arm64)
             target: macos-arm64
             bin: gcl
             vsceTarget: darwin-arm64
-            z3Asset: z3-4.16.0-arm64-osx-15.7.3
             z3Bin: z3
           - os: windows-latest
             target: windows-amd64
             bin: gcl.exe
             vsceTarget: win32-x64
-            z3Asset: z3-4.16.0-x64-win
             z3Bin: z3.exe
 
     steps:
@@ -81,33 +78,11 @@ jobs:
       # cache — the cache would never be reused, only consume the repo's shared
       # 10 GB budget. A cold (~20-min) build per release is acceptable.
 
-      # The z3 for the VSIX, fetched first because the tests use it too.
+      # The z3 for the VSIX, fetched first because the tests use it too. The
+      # extension uses the one in its bin/ directory by default; see src/client.ts.
       - name: Download z3
         shell: bash
-        working-directory: gcl-vscode
-        run: |
-          mkdir -p bin
-
-          # Bundle the matching z3 solver binary + its MIT license into the VSIX.
-          # The extension sets SBV_Z3 to the selected Z3 executable when spawning
-          # gcl (bundled in this bin/ directory by default; see src/client.ts).
-          # z3.exe on Windows is standalone (libz3.dll is only for API bindings),
-          # so the exe alone suffices. Mirrors the z3fetch stage in the Dockerfile.
-          # Download into the working dir (not /tmp) to dodge MSYS path
-          # translation when invoking the native 7z on the Windows runner.
-          curl -fsSL -o z3.zip \
-            "https://github.com/Z3Prover/z3/releases/download/z3-4.16.0/${{ matrix.z3Asset }}.zip"
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            # Use 7z (already on the Windows runner); unzip isn't guaranteed there.
-            7z e z3.zip "${{ matrix.z3Asset }}/bin/${{ matrix.z3Bin }}" \
-                 "${{ matrix.z3Asset }}/LICENSE.txt" -obin -y
-          else
-            unzip -j z3.zip "${{ matrix.z3Asset }}/bin/${{ matrix.z3Bin }}" \
-                 "${{ matrix.z3Asset }}/LICENSE.txt" -d bin
-            chmod +x "bin/${{ matrix.z3Bin }}"
-          fi
-          rm -f z3.zip
-          mv bin/LICENSE.txt bin/z3-LICENSE.txt
+        run: bash download-z3.sh ${{ matrix.target }} gcl-vscode/bin
 
       # --no-system-ghc --install-ghc: ignore any GHC on PATH and let stack
       # install the resolver's GHC (with its bundled toolchain).
