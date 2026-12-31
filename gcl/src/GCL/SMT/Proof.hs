@@ -3,7 +3,7 @@
 
 module GCL.SMT.Proof (evaluateAsString) where
 
-import Control.Exception (ErrorCall, catch)
+import Control.Exception (ErrorCall, Handler (..), catches)
 import Control.Monad (forM)
 import Control.Monad.Except (MonadError (..))
 import Control.Monad.IO.Class (liftIO)
@@ -16,11 +16,13 @@ import qualified Data.Map as Map
 import Data.Maybe (isJust, isNothing)
 import Data.SBV
   ( Kind (KBool, KChar, KUnbounded),
+    SBVException (sbvExceptionReceived),
     SBool,
     SMTReasonUnknown (UnknownTimeOut),
     SMTResult (Unknown, Unsatisfiable),
     ThmResult (..),
   )
+import Data.SBV.Control (SMTOption (OptionKeyword))
 import Data.SBV.Dynamic
   ( Quantifier (..),
     SVal,
@@ -63,15 +65,20 @@ import qualified Syntax.Typed.Types as T
 
 runProof :: Integer -> T.Expr -> IO (Either String ThmResult)
 runProof timeoutMs expr =
-  catch
+  catches
     ( runExceptT $ Trans.prove $ do
         Trans.setTimeOut timeoutMs
+        -- Otherwise SBV waits five seconds for more output after an error.
+        Trans.setOption (OptionKeyword ":error-behavior" ["immediate-exit"])
         result <- evalStateT (buildProof expr) mempty
         case result of
           SVal v -> return $ toBool v
           SFunc _ -> lift $ throwError "Expected a predicate value, not a function"
     )
-    (\e -> return $ Left $ show (e :: ErrorCall))
+    [ Handler (\e -> return $ Left $ show (e :: ErrorCall)),
+      -- For example, z3 rejects a function that has the name of an SBV variable.
+      Handler (\e -> return $ Left $ "The SMT solver reported an error." <> foldMap ("\n\n" <>) (sbvExceptionReceived e))
+    ]
   where
     toBool :: SVal -> SBool
     toBool = SBV
@@ -130,6 +137,7 @@ hasStripTarget (T.Case scrutinee clauses _) = case checkClauses clauses of
   Left _ -> True
   Right (CaseBranches guarded _ fallback) ->
     hasStripTarget scrutinee || any (hasStripTarget . snd) guarded || hasStripTarget fallback
+hasStripTarget T.Subst {} = True
 hasStripTarget expr =
   unsupportedQuantifier expr || isApplication expr || unsupportedPower expr || visitChildren expr
   where
@@ -228,6 +236,8 @@ instance ProofBuilder T.Expr where
       Just name -> withBinders [(name, value)] buildFallback
       Nothing -> buildFallback
     pure $ SVal $ foldr (uncurry svIte) fallback' branches
+  buildProof (T.Subst _ _) =
+    throwError "The SMT solver cannot handle a pending substitution. After an assignment, a hole or a recursive definition can leave one."
   buildProof expr = throwError $ "Unsupported expression: " ++ show expr
 
 -- | Literal branches in source order, followed by an exhaustive fallback

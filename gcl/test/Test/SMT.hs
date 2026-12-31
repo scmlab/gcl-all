@@ -15,7 +15,7 @@ import Test.Tasty (TestTree, localOption, mkTimeout, testGroup)
 import Test.Tasty.HUnit
 
 tests :: TestTree
-tests = testGroup "SMT" [exponents, cases, binders, globalProperties]
+tests = testGroup "SMT" [exponents, cases, binders, globalProperties, solverErrors]
 
 -- The timeout is for regressions, which would compute a huge power.
 exponents :: TestTree
@@ -90,6 +90,12 @@ cases =
         prove (summation "True" "sum 3 = 7") >>= (@?= unfinished)
         prove (summation "N = 3" "sum N = 6") >>= assertProved
         prove (summation "N >= 0" "sum N >= 0") >>= (@?= unfinished),
+      testCase "a recursive definition after an assignment is unknown" $ do
+        let program goal = "var n, a : Int\n{:\nsum : Int -> Int\nsum k = case k of\n    0 -> 0\n    m -> m + sum (m - 1)\n:}\n{ a > 5 }\nn := 3\n{ " <> goal <> " }"
+        prove (program "sum n = 6")
+          >>= (@?= "Unknown.\n\nThe SMT solver cannot handle a pending substitution. After an assignment, a hole or a recursive definition can leave one.")
+        -- As a hypothesis, it is omitted.
+        prove (program "sum n = 6 ⇒ a > 3") >>= assertProved,
       testCase "a definition without arguments that is left is unknown" $ do
         let program = "{:\nc : Int\nc = 5\n:}\n{ True }\nskip\n{ c > 3 }"
         proveWithin 1 program >>= assertProved
@@ -150,6 +156,16 @@ globalProperties =
   where
     program declaration conclusion =
       declaration <> "\n{:\nN : Int\nN = next\nnext : Int\nnext = 7\n:}\n{ True }\nskip\n{ " <> conclusion <> " }"
+
+solverErrors :: TestTree
+solverErrors =
+  testGroup
+    "solver errors"
+    [ testCase "an error from the solver is unknown" $ do
+        -- SBV uses names like s1 for its own variables.
+        result <- prove "con a, b : Int\nvar s1 : Int -> Int\n{ a = 3 }\nskip\n{ s1 a = s1 a + b - b }"
+        assertBool result ("Unknown.\n\nThe SMT solver reported an error." `isPrefixOf` result)
+    ]
 
 unfinished :: String
 unfinished = "Unknown.\n\nSome definitions were not fully unfolded, and the result does not establish whether the original proof obligation holds."
