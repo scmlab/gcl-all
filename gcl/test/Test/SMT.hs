@@ -115,7 +115,9 @@ binders =
         prove "{ True }\nskip\n{ ⟨ ∀ i : i = 0 : ⟨ ∀ i : True : i = 0 ⟩ ⟩ }" >>= assertFalsifiable
         prove "var a : Int\n{ a > 5 }\nskip\n{ case a of\n    1 -> True\n    i -> ⟨ ∀ i : True : i = a ⟩ }" >>= assertFalsifiable,
       testCase "a quantifier in a definition hides a variable of the same name" $
-        prove "var i : Int\n{:\nallEq : Int -> Bool\nallEq n = ⟨ ∀ i : True : i + 0 = n ⟩\n:}\n{ i = 0 }\nskip\n{ allEq 0 }" >>= assertFalsifiable,
+        prove "var i : Int\n{:\nallEq : Int -> Bool\nallEq n = ⟨ ∀ i : True : i = n ⟩\n:}\n{ i = 0 }\nskip\n{ allEq 0 }" >>= assertFalsifiable,
+      testCase "the type of a binder can come from the parameter of a definition" $
+        prove "{:\nsame : Int -> Bool\nsame n = ⟨ ∀ i : i = n : i = n ⟩\n:}\n{ True }\nskip\n{ same 3 }" >>= assertProved,
       testCase "quantifiers over functions are unknown" $
         prove "var f : Int -> Int\n{ True }\nskip\n{ ¬ (f 0 = 0) ∨ ⟨ ∀ f : True : f 0 = 0 ⟩ }"
           >>= (@?= "Unknown.\n\nThe SMT solver cannot handle quantifiers over functions."),
