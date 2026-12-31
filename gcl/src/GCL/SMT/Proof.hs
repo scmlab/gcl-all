@@ -3,22 +3,26 @@
 
 module GCL.SMT.Proof (evaluateAsString) where
 
-import Control.Exception (ErrorCall, catch)
-import Control.Monad (forM_)
+import Control.Exception (ErrorCall, Handler (..), IOException, catches, displayException)
+import Control.Monad (forM)
 import Control.Monad.Except (MonadError (..))
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (runExceptT)
-import Control.Monad.Trans.State.Lazy (evalStateT, get, put)
+import Control.Monad.Trans.State.Lazy (evalStateT, get, modify, put)
+import Data.Either (isLeft)
+import qualified Data.IntSet as IntSet
 import qualified Data.Map as Map
 import Data.Maybe (isJust, isNothing)
 import Data.SBV
   ( Kind (KBool, KChar, KUnbounded),
+    SBVException (sbvExceptionReceived),
     SBool,
     SMTReasonUnknown (UnknownTimeOut),
-    SMTResult (Unknown),
+    SMTResult (Unknown, Unsatisfiable),
     ThmResult (..),
   )
+import Data.SBV.Control (SMTOption (OptionKeyword))
 import Data.SBV.Dynamic
   ( Quantifier (..),
     SVal,
@@ -56,37 +60,55 @@ import GCL.SMT.Types
 import qualified Syntax.Abstract.Types as A
 import qualified Syntax.Common.Types as C
 import qualified Syntax.Typed.Operator as Op
+import Syntax.Typed.Structure (pathChildren)
 import qualified Syntax.Typed.Types as T
 
 runProof :: Integer -> T.Expr -> IO (Either String ThmResult)
 runProof timeoutMs expr =
-  catch
+  catches
     ( runExceptT $ Trans.prove $ do
         Trans.setTimeOut timeoutMs
+        -- Otherwise SBV waits five seconds for more output after an error.
+        Trans.setOption (OptionKeyword ":error-behavior" ["immediate-exit"])
         result <- evalStateT (buildProof expr) mempty
         case result of
           SVal v -> return $ toBool v
           SFunc _ -> lift $ throwError "Expected a predicate value, not a function"
     )
-    (\e -> return $ Left $ show (e :: ErrorCall))
+    [ Handler (\e -> return $ Left $ show (e :: ErrorCall)),
+      -- For example, z3 rejects a function that has the name of an SBV variable.
+      Handler (\e -> return $ Left $ "The SMT solver reported an error." <> foldMap ("\n\n" <>) (sbvExceptionReceived e)),
+      -- SBV can raise a broken pipe error while closing the solver's stdin.
+      Handler (\e -> return $ Left $ "An I/O error occurred while running the SMT solver.\n\n" <> displayException (e :: IOException))
+    ]
   where
     toBool :: SVal -> SBool
     toBool = SBV
 
--- | A non-positive millisecond budget skips the solver entirely.
-evaluateAsString :: Integer -> [T.Expr] -> T.Expr -> IO String -- XXX: merging `Either` to a `String` is probably a bad idea
-evaluateAsString timeoutMs globalProps expr
+-- | Pass the 'reduceAll' results for the global properties and the proof
+--   obligation. A 'Left' means that the reduction limit was reached with a
+--   redex remaining.
+--   A non-positive millisecond budget skips the solver entirely.
+evaluateAsString :: Integer -> [Either T.Expr T.Expr] -> Either T.Expr T.Expr -> IO String -- XXX: merging `Either` to a `String` is probably a bad idea
+evaluateAsString timeoutMs reducedGlobalProps reducedPred
   | timeoutMs <= 0 = return "Timeout"
   | otherwise = do
-      let (expr', stripped) = stripImplies (Op.implies (Op.conjunct globalProps) expr)
+      let globalProps = map (either id id) reducedGlobalProps
+          (expr', stripped) = stripImplies (Op.implies (Op.conjunct globalProps) (either id id reducedPred))
       result <- runProof timeoutMs expr'
       return $ case result of
         Left err -> "Unknown.\n\n" <> err
         Right (ThmResult (Unknown _ UnknownTimeOut)) -> "Timeout"
+        Right proofResult@(ThmResult (Unsatisfiable {})) -> show proofResult
         Right proofResult
           -- A counterexample may rely on an assumption that was stripped.
-          | stripped && show proofResult /= "Q.E.D." ->
+          | stripped ->
               "Unknown.\n\nSome hypotheses were omitted\
+              \, and the result does not establish whether the original proof obligation holds."
+          -- A counterexample can assign arbitrary values to definitions
+          -- that remain in the hypotheses or the goal.
+          | isLeft reducedPred || any isLeft reducedGlobalProps ->
+              "Unknown.\n\nSome definitions were not fully unfolded\
               \, and the result does not establish whether the original proof obligation holds."
           | otherwise -> show proofResult
 
@@ -113,8 +135,21 @@ stripExpr expr
 stripExpr expr = (expr, False)
 
 hasStripTarget :: T.Expr -> Bool
-hasStripTarget = anyExpr (\e -> unsupportedQuantifier e || isApplication e || unsupportedPower e)
+hasStripTarget (T.Case scrutinee clauses _) = case checkClauses clauses of
+  Left _ -> True
+  Right (CaseBranches guarded _ fallback) ->
+    hasStripTarget scrutinee || any (hasStripTarget . snd) guarded || hasStripTarget fallback
+hasStripTarget T.Subst {} = True
+hasStripTarget expr =
+  unsupportedQuantifier expr || isApplication expr || unsupportedPower expr || visitChildren expr
   where
+    -- pathChildren lists chain operands right to left. Preserve the existing
+    -- left-to-right order for short-circuiting.
+    visitChildren (T.Chain chain) = visitChain chain
+    visitChildren other = any hasStripTarget (pathChildren other)
+    visitChain (T.Pure operand) = hasStripTarget operand
+    visitChain (T.More chain _ _ operand) = visitChain chain || hasStripTarget operand
+
     unsupportedQuantifier (T.Quant op _ _ _ _) = isNothing (quantifierKind op)
     unsupportedQuantifier _ = False
 
@@ -131,10 +166,9 @@ hasStripTarget = anyExpr (\e -> unsupportedQuantifier e || isApplication e || un
           Just n -> isJust (exponentError n)
     unsupportedPower _ = False
 
-    hasSymbolic = anyExpr isVariable
-    isVariable T.Var {} = True
-    isVariable T.Const {} = True
-    isVariable _ = False
+    hasSymbolic T.Var {} = True
+    hasSymbolic T.Const {} = True
+    hasSymbolic other = any hasSymbolic (pathChildren other)
 
 -- | Evaluate integer literals, numeric negation, and the binary operators in
 --   'intOp', which the SMT translation also uses. Return 'Nothing' when the
@@ -151,25 +185,6 @@ constantInt = (>>= svAsInteger) . value
       either (const Nothing) Just (apply l' r')
     value _ = Nothing
 
-anyExpr :: (T.Expr -> Bool) -> T.Expr -> Bool
-anyExpr predicate expr =
-  predicate expr || case expr of
-    T.App function argument _ -> visit function || visit argument
-    T.Chain chain -> visitChain chain
-    T.Lam _ _ body _ -> visit body
-    T.Tuple elements -> any visit elements
-    T.OutT _ inner -> visit inner
-    T.Quant op _ condition body _ -> any visit [op, condition, body]
-    T.ArrIdx array index _ -> visit array || visit index
-    T.ArrUpd array index value _ -> any visit [array, index, value]
-    T.Case value clauses _ -> visit value || any (\(T.CaseClause _ body) -> visit body) clauses
-    T.Subst body redexes -> visit body || any (visit . snd) redexes
-    _ -> False
-  where
-    visit = anyExpr predicate
-    visitChain (T.Pure operand) = visit operand
-    visitChain (T.More chain _ _ operand) = visitChain chain || visit operand
-
 isImplication, isConjunction :: T.Expr -> Bool
 isImplication (T.Op (C.ArithOp (C.Implies _)) _) = True
 isImplication (T.Op (C.ArithOp (C.ImpliesU _)) _) = True
@@ -180,8 +195,8 @@ isConjunction _ = False
 
 instance ProofBuilder T.Expr where
   buildProof (T.Lit lit _ _) = return $ convert lit
-  buildProof (T.Var name ty _) = genVariable ALL name ty
-  buildProof (T.Const name ty _) = genVariable ALL name ty
+  buildProof (T.Var name ty _) = lookupVariable name ty
+  buildProof (T.Const name ty _) = lookupVariable name ty
   buildProof (T.Op op _) = do
     return $ SFunc $ opToFunc op
   buildProof (T.Chain chain) = buildProof chain
@@ -195,44 +210,106 @@ instance ProofBuilder T.Expr where
     quant <- case quantifierKind opExpr of
       Just supported -> return supported
       Nothing -> throwError "Unsupported quantifier."
-    originalVars <- get
-    forM_ bounds (uncurry (genVariable quant))
-    condExpr' <- buildProof condExpr
-    expr' <- buildProof expr
-    put originalVars
+    bindings <- forM bounds $ \(name, ty) -> case ty of
+      A.TBase base _ -> do
+        value <- mkFreshSymVar quant base name
+        pure (name, value)
+      _
+        -- Uninterpreted functions with the same name are the same function.
+        | isJust (arrowResultType ty) -> throwError "The SMT solver cannot handle quantifiers over functions."
+        | otherwise -> throwError "Unsupported type lookup"
+    (condExpr', expr') <-
+      withBinders bindings $
+        (,) <$> buildProof condExpr <*> buildProof expr
     case (condExpr', expr') of
       (SVal condVal, SVal exprVal) -> return $ convert $ case quant of
         ALL -> svNot condVal `svOr` exprVal
         EX -> condVal `svAnd` exprVal
       _ -> throwError $ "Not a valid quantifier expression"
+  buildProof (T.Case scrutinee clauses _) = do
+    CaseBranches guarded binder fallback <- either throwError pure (checkClauses clauses)
+    value <- buildProof scrutinee
+    branches <- forM guarded $ \(lit, body) -> do
+      condition <- lift2' svEqual value (convert lit) >>= asVal
+      body' <- buildProof body >>= asVal
+      pure (condition, body')
+    let buildFallback = buildProof fallback >>= asVal
+    fallback' <- case binder of
+      Just name -> withBinders [(name, value)] buildFallback
+      Nothing -> buildFallback
+    pure $ SVal $ foldr (uncurry svIte) fallback' branches
+  buildProof (T.Subst _ _) =
+    throwError "The SMT solver cannot handle a pending substitution. After an assignment, a hole or a recursive definition can leave one."
   buildProof expr = throwError $ "Unsupported expression: " ++ show expr
 
-genVariable :: Quantifier -> C.Name -> A.Type -> BuildState SValue
-genVariable quant name@(C.Name t _) ty = do
+-- | Literal branches in source order, followed by an exhaustive fallback
+--   with an optional binder for the scrutinee.
+data CaseBranches = CaseBranches [(A.Lit, T.Expr)] (Maybe C.Name) T.Expr
+
+-- | Keep the first occurrence of each pattern and stop at the first clause
+--   that completes coverage.
+checkClauses :: [T.CaseClause] -> Either String CaseBranches
+checkClauses = go IntSet.empty Nothing []
+  where
+    go _ _ _ [] = Left "The SMT solver cannot handle a case expression that does not cover every value."
+    go seenInts seenBool guarded (T.CaseClause pattern' body : rest) = case pattern' of
+      A.PattLit lit@(A.Num n)
+        | IntSet.member n seenInts -> go seenInts seenBool guarded rest
+        | otherwise -> go (IntSet.insert n seenInts) seenBool ((lit, body) : guarded) rest
+      A.PattLit lit@(A.Bol b) -> case seenBool of
+        Nothing -> go seenInts (Just b) ((lit, body) : guarded) rest
+        Just seen
+          | seen == b -> go seenInts seenBool guarded rest
+          | otherwise -> fallback Nothing
+      A.PattBinder name -> fallback (Just name)
+      A.PattWildcard _ -> fallback Nothing
+      _ -> Left "The SMT solver cannot handle this kind of pattern."
+      where
+        fallback binder = Right (CaseBranches (reverse guarded) binder body)
+
+-- | Run an action in the scope of these binders, which hide outer variables of
+--   the same name. Free variables that the action meets first are kept, so that
+--   later occurrences refer to the same ones.
+withBinders :: [(C.Name, SValue)] -> BuildState a -> BuildState a
+withBinders bindings action = do
+  outer <- get
+  put (Map.fromList bindings `Map.union` outer)
+  result <- action
+  let restore (name, _) = Map.alter (const (Map.lookup name outer)) name
+  modify (\inner -> foldr restore inner bindings)
+  return result
+
+-- | The variable of this name, created on first use.
+lookupVariable :: C.Name -> A.Type -> BuildState SValue
+lookupVariable name ty = do
   vars <- get
   case Map.lookup name vars of
-    Just var -> lift $ return var
+    Just var -> pure var
     Nothing -> case ty of
       A.TBase base _ -> do
-        lit <- mkFreshSymVar quant base (Text.unpack t)
+        lit <- mkFreshSymVar ALL base name
         put (Map.insert name lit vars)
-        lift $ return lit
-      A.TApp (A.TApp (A.TOp (C.Arrow _)) _ _) _ _ -> do
-        mkUninterpretedFunc (Text.unpack t) ty
-      _ -> throwError "Unsupported type lookup"
+        pure lit
+      _
+        | isJust (arrowResultType ty) -> mkUninterpretedFunc (Text.unpack (C.nameToText name)) ty
+        | otherwise -> throwError "Unsupported type lookup"
+
+arrowResultType :: A.Type -> Maybe A.Type
+arrowResultType (A.TApp (A.TApp (A.TOp (C.Arrow _)) _ _) retTy _) = Just retTy
+arrowResultType _ = Nothing
 
 mkUninterpretedFunc :: String -> A.Type -> BuildState SValue
 mkUninterpretedFunc name = build []
   where
     build :: [SVal] -> A.Type -> BuildState SValue
-    build collected (A.TApp (A.TApp (A.TOp (C.Arrow _)) _argTy _) retTy _) =
-      return $ SFunc $ \arg -> do
-        arg' <- asVal arg
-        build (arg' : collected) retTy
     build collected (A.TBase base _) =
       return $ SVal $ svUninterpreted (baseTyToKind base) name (UINone True) (reverse collected)
-    build _ ty =
-      throwError $ "Unsupported uninterpreted function type layer: " ++ show ty
+    build collected ty
+      | Just retTy <- arrowResultType ty =
+          return $ SFunc $ \arg -> do
+            arg' <- asVal arg
+            build (arg' : collected) retTy
+      | otherwise = throwError $ "Unsupported uninterpreted function type layer: " ++ show ty
 
 instance ProofBuilder T.Chain where
   buildProof chain = do
@@ -343,17 +420,12 @@ lift2' f x y = do
 curry' :: (SValue -> SValue -> BuildState SValue) -> (SValue -> BuildState SValue)
 curry' f x = return $ SFunc $ \y -> f x y
 
-mkFreshSymVar :: Quantifier -> A.TBase -> String -> BuildState SValue
-mkFreshSymVar quant baseTy name = convert <$> var
-  where
-    var :: BuildState SVal
-    var = Trans.symbolicEnv >>= liftIO . svMkSymVar (NonQueryVar $ Just quant) kind (Just name)
-
-    kind :: Kind
-    kind = case baseTy of
-      A.TInt -> KUnbounded
-      A.TBool -> KBool
-      A.TChar -> KChar
+mkFreshSymVar :: Quantifier -> A.TBase -> C.Name -> BuildState SValue
+mkFreshSymVar quant baseTy name = do
+  env <- Trans.symbolicEnv
+  let context = NonQueryVar (Just quant)
+      label = Text.unpack (C.nameToText name)
+  SVal <$> liftIO (svMkSymVar context (baseTyToKind baseTy) (Just label) env)
 
 asVal :: SValue -> BuildState SVal
 asVal (SVal v) = return v
