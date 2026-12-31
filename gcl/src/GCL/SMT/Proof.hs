@@ -4,21 +4,21 @@
 module GCL.SMT.Proof (evaluateAsString) where
 
 import Control.Exception (ErrorCall, catch)
-import Control.Monad (forM_)
+import Control.Monad (forM)
 import Control.Monad.Except (MonadError (..))
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (runExceptT)
-import Control.Monad.Trans.State.Lazy (evalStateT, get, put)
+import Control.Monad.Trans.State.Lazy (evalStateT, get, modify, put)
 import Data.Either (isLeft)
-import Data.List (find, inits, nubBy)
+import qualified Data.IntSet as IntSet
 import qualified Data.Map as Map
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (isJust, isNothing)
 import Data.SBV
   ( Kind (KBool, KChar, KUnbounded),
     SBool,
     SMTReasonUnknown (UnknownTimeOut),
-    SMTResult (Unknown),
+    SMTResult (Unknown, Unsatisfiable),
     ThmResult (..),
   )
 import Data.SBV.Dynamic
@@ -43,7 +43,6 @@ import Data.SBV.Dynamic
     svPlus,
     svRem,
     svTimes,
-    svTrue,
     svUNeg,
     svUninterpreted,
   )
@@ -59,6 +58,7 @@ import GCL.SMT.Types
 import qualified Syntax.Abstract.Types as A
 import qualified Syntax.Common.Types as C
 import qualified Syntax.Typed.Operator as Op
+import Syntax.Typed.Structure (pathChildren)
 import qualified Syntax.Typed.Types as T
 
 runProof :: Integer -> T.Expr -> IO (Either String ThmResult)
@@ -76,8 +76,9 @@ runProof timeoutMs expr =
     toBool :: SVal -> SBool
     toBool = SBV
 
--- | The last argument is a result of 'reduceAll': 'Left' means that its
---   definitions are not fully unfolded. Global properties contain none.
+-- | The last argument is a result of 'reduceAll'. A 'Left' means that the
+--   reduction limit was reached with a redex remaining.
+--   Global properties do not reference definitions.
 --   A non-positive millisecond budget skips the solver entirely.
 evaluateAsString :: Integer -> [T.Expr] -> Either T.Expr T.Expr -> IO String -- XXX: merging `Either` to a `String` is probably a bad idea
 evaluateAsString timeoutMs globalProps reduced
@@ -88,13 +89,14 @@ evaluateAsString timeoutMs globalProps reduced
       return $ case result of
         Left err -> "Unknown.\n\n" <> err
         Right (ThmResult (Unknown _ UnknownTimeOut)) -> "Timeout"
+        Right proofResult@(ThmResult (Unsatisfiable {})) -> show proofResult
         Right proofResult
           -- A counterexample may rely on an assumption that was stripped.
-          | stripped && show proofResult /= "Q.E.D." ->
+          | stripped ->
               "Unknown.\n\nSome hypotheses were omitted\
               \, and the result does not establish whether the original proof obligation holds."
           -- The solver takes a definition that is left for an arbitrary value.
-          | isLeft reduced && show proofResult /= "Q.E.D." ->
+          | isLeft reduced ->
               "Unknown.\n\nSome definitions were not fully unfolded\
               \, and the result does not establish whether the original proof obligation holds."
           | otherwise -> show proofResult
@@ -122,10 +124,19 @@ stripExpr expr
 stripExpr expr = (expr, False)
 
 hasStripTarget :: T.Expr -> Bool
-hasStripTarget = anyExpr (\e -> unsupportedClauses e || unsupportedQuantifier e || isApplication e || unsupportedPower e)
+hasStripTarget (T.Case scrutinee clauses _) = case checkClauses clauses of
+  Left _ -> True
+  Right (CaseBranches guarded _ fallback) ->
+    hasStripTarget scrutinee || any (hasStripTarget . snd) guarded || hasStripTarget fallback
+hasStripTarget expr =
+  unsupportedQuantifier expr || isApplication expr || unsupportedPower expr || visitChildren expr
   where
-    unsupportedClauses (T.Case _ clauses _) = isJust (clausesError (reachable clauses))
-    unsupportedClauses _ = False
+    -- pathChildren lists chain operands right to left. Preserve the existing
+    -- left-to-right order for short-circuiting.
+    visitChildren (T.Chain chain) = visitChain chain
+    visitChildren other = any hasStripTarget (pathChildren other)
+    visitChain (T.Pure operand) = hasStripTarget operand
+    visitChain (T.More chain _ _ operand) = visitChain chain || hasStripTarget operand
 
     unsupportedQuantifier (T.Quant op _ _ _ _) = isNothing (quantifierKind op)
     unsupportedQuantifier _ = False
@@ -143,10 +154,9 @@ hasStripTarget = anyExpr (\e -> unsupportedClauses e || unsupportedQuantifier e 
           Just n -> isJust (exponentError n)
     unsupportedPower _ = False
 
-    hasSymbolic = anyExpr isVariable
-    isVariable T.Var {} = True
-    isVariable T.Const {} = True
-    isVariable _ = False
+    hasSymbolic T.Var {} = True
+    hasSymbolic T.Const {} = True
+    hasSymbolic other = any hasSymbolic (pathChildren other)
 
 -- | Evaluate integer literals, numeric negation, and the binary operators in
 --   'intOp', which the SMT translation also uses. Return 'Nothing' when the
@@ -163,25 +173,6 @@ constantInt = (>>= svAsInteger) . value
       either (const Nothing) Just (apply l' r')
     value _ = Nothing
 
-anyExpr :: (T.Expr -> Bool) -> T.Expr -> Bool
-anyExpr predicate expr =
-  predicate expr || case expr of
-    T.App function argument _ -> visit function || visit argument
-    T.Chain chain -> visitChain chain
-    T.Lam _ _ body _ -> visit body
-    T.Tuple elements -> any visit elements
-    T.OutT _ inner -> visit inner
-    T.Quant op _ condition body _ -> any visit [op, condition, body]
-    T.ArrIdx array index _ -> visit array || visit index
-    T.ArrUpd array index value _ -> any visit [array, index, value]
-    T.Case value clauses _ -> visit value || any (\(T.CaseClause _ body) -> visit body) (reachable clauses)
-    T.Subst body redexes -> visit body || any (visit . snd) redexes
-    _ -> False
-  where
-    visit = anyExpr predicate
-    visitChain (T.Pure operand) = visit operand
-    visitChain (T.More chain _ _ operand) = visitChain chain || visit operand
-
 isImplication, isConjunction :: T.Expr -> Bool
 isImplication (T.Op (C.ArithOp (C.Implies _)) _) = True
 isImplication (T.Op (C.ArithOp (C.ImpliesU _)) _) = True
@@ -192,8 +183,8 @@ isConjunction _ = False
 
 instance ProofBuilder T.Expr where
   buildProof (T.Lit lit _ _) = return $ convert lit
-  buildProof (T.Var name ty _) = genVariable ALL name ty
-  buildProof (T.Const name ty _) = genVariable ALL name ty
+  buildProof (T.Var name ty _) = lookupVariable name ty
+  buildProof (T.Const name ty _) = lookupVariable name ty
   buildProof (T.Op op _) = do
     return $ SFunc $ opToFunc op
   buildProof (T.Chain chain) = buildProof chain
@@ -207,107 +198,104 @@ instance ProofBuilder T.Expr where
     quant <- case quantifierKind opExpr of
       Just supported -> return supported
       Nothing -> throwError "Unsupported quantifier."
-    (condExpr', expr') <- withBinders (map fst bounds) $ do
-      forM_ bounds $ \(name, ty) -> do
-        variable <- genVariable quant name ty
-        case variable of
-          SVal _ -> return ()
-          -- Uninterpreted functions with the same name are the same function.
-          SFunc _ -> throwError "The SMT solver cannot handle quantifiers over functions."
-      (,) <$> buildProof condExpr <*> buildProof expr
+    bindings <- forM bounds $ \(name, ty) -> case ty of
+      A.TBase base _ -> do
+        value <- mkFreshSymVar quant base name
+        pure (name, value)
+      _
+        -- Uninterpreted functions with the same name are the same function.
+        | isJust (arrowResultType ty) -> throwError "The SMT solver cannot handle quantifiers over functions."
+        | otherwise -> throwError "Unsupported type lookup"
+    (condExpr', expr') <-
+      withBinders bindings $
+        (,) <$> buildProof condExpr <*> buildProof expr
     case (condExpr', expr') of
       (SVal condVal, SVal exprVal) -> return $ convert $ case quant of
         ALL -> svNot condVal `svOr` exprVal
         EX -> condVal `svAnd` exprVal
       _ -> throwError $ "Not a valid quantifier expression"
-  buildProof (T.Case scrutinee allClauses _) = do
-    let clauses = reachable allClauses
-    mapM_ throwError (clausesError clauses)
+  buildProof (T.Case scrutinee clauses _) = do
+    CaseBranches guarded binder fallback <- either throwError pure (checkClauses clauses)
     value <- buildProof scrutinee
-    branches <- mapM (buildClause value) clauses
-    -- The first match wins. The clauses are exhaustive, so the last one needs no guard.
-    return $ SVal $ snd $ foldr1 (\(guard', body) (_, rest) -> (guard', svIte guard' body rest)) branches
+    branches <- forM guarded $ \(lit, body) -> do
+      condition <- lift2' svEqual value (convert lit) >>= asVal
+      body' <- buildProof body >>= asVal
+      pure (condition, body')
+    let buildFallback = buildProof fallback >>= asVal
+    fallback' <- case binder of
+      Just name -> withBinders [(name, value)] buildFallback
+      Nothing -> buildFallback
+    pure $ SVal $ foldr (uncurry svIte) fallback' branches
   buildProof expr = throwError $ "Unsupported expression: " ++ show expr
 
--- | When a clause applies, and its body. A binder stands for the scrutinee.
-buildClause :: SValue -> T.CaseClause -> BuildState (SVal, SVal)
-buildClause value (T.CaseClause pattern' body) = case pattern' of
-  A.PattLit lit -> do
-    guard' <- lift2' svEqual value (convert lit)
-    (,) <$> asVal guard' <*> bodyVal
-  A.PattWildcard _ -> (,) svTrue <$> bodyVal
-  A.PattBinder name -> withBinders [name] $ do
-    get >>= put . Map.insert name value
-    (,) svTrue <$> bodyVal
-  _ -> throwError unsupportedPattern
+-- | Literal branches in source order, followed by an exhaustive fallback
+--   with an optional binder for the scrutinee.
+data CaseBranches = CaseBranches [(A.Lit, T.Expr)] (Maybe C.Name) T.Expr
+
+-- | Keep the first occurrence of each pattern and stop at the first clause
+--   that completes coverage.
+checkClauses :: [T.CaseClause] -> Either String CaseBranches
+checkClauses = go IntSet.empty Nothing []
   where
-    bodyVal = buildProof body >>= asVal
-
--- | The clauses that can apply: up to where they cover every value, without
---   repeated patterns.
-reachable :: [T.CaseClause] -> [T.CaseClause]
-reachable clauses = fromMaybe distinct (find (isNothing . clausesError) (inits distinct))
-  where
-    distinct = nubBy (\(T.CaseClause p _) (T.CaseClause q _) -> p == q) clauses
-
--- | Why the clauses are not supported, or 'Nothing' if they are.
-clausesError :: [T.CaseClause] -> Maybe String
-clausesError clauses
-  | not (all supported patterns) = Just unsupportedPattern
-  | any irrefutable patterns || all (\b -> A.PattLit (A.Bol b) `elem` patterns) [True, False] = Nothing
-  | otherwise = Just "The SMT solver cannot handle a case expression that does not cover every value."
-  where
-    patterns = [pattern' | T.CaseClause pattern' _ <- clauses]
-
-    supported (A.PattLit (A.Chr _)) = False
-    supported (A.PattLit _) = True
-    supported pattern' = irrefutable pattern'
-
-    irrefutable (A.PattBinder _) = True
-    irrefutable (A.PattWildcard _) = True
-    irrefutable _ = False
-
-unsupportedPattern :: String
-unsupportedPattern = "The SMT solver cannot handle this kind of pattern."
+    go _ _ _ [] = Left "The SMT solver cannot handle a case expression that does not cover every value."
+    go seenInts seenBool guarded (T.CaseClause pattern' body : rest) = case pattern' of
+      A.PattLit lit@(A.Num n)
+        | IntSet.member n seenInts -> go seenInts seenBool guarded rest
+        | otherwise -> go (IntSet.insert n seenInts) seenBool ((lit, body) : guarded) rest
+      A.PattLit lit@(A.Bol b) -> case seenBool of
+        Nothing -> go seenInts (Just b) ((lit, body) : guarded) rest
+        Just seen
+          | seen == b -> go seenInts seenBool guarded rest
+          | otherwise -> fallback Nothing
+      A.PattBinder name -> fallback (Just name)
+      A.PattWildcard _ -> fallback Nothing
+      _ -> Left "The SMT solver cannot handle this kind of pattern."
+      where
+        fallback binder = Right (CaseBranches (reverse guarded) binder body)
 
 -- | Run an action in the scope of these binders, which hide outer variables of
 --   the same name. Free variables that the action meets first are kept, so that
 --   later occurrences refer to the same ones.
-withBinders :: [C.Name] -> BuildState a -> BuildState a
-withBinders names action = do
+withBinders :: [(C.Name, SValue)] -> BuildState a -> BuildState a
+withBinders bindings action = do
   outer <- get
-  put (foldr Map.delete outer names)
+  put (Map.fromList bindings `Map.union` outer)
   result <- action
-  inner <- get
-  put (foldr (\name -> Map.alter (const (Map.lookup name outer)) name) inner names)
+  let restore (name, _) = Map.alter (const (Map.lookup name outer)) name
+  modify (\inner -> foldr restore inner bindings)
   return result
 
-genVariable :: Quantifier -> C.Name -> A.Type -> BuildState SValue
-genVariable quant name@(C.Name t _) ty = do
+-- | The variable of this name, created on first use.
+lookupVariable :: C.Name -> A.Type -> BuildState SValue
+lookupVariable name ty = do
   vars <- get
   case Map.lookup name vars of
-    Just var -> lift $ return var
+    Just var -> pure var
     Nothing -> case ty of
       A.TBase base _ -> do
-        lit <- mkFreshSymVar quant base (Text.unpack t)
+        lit <- mkFreshSymVar ALL base name
         put (Map.insert name lit vars)
-        lift $ return lit
-      A.TApp (A.TApp (A.TOp (C.Arrow _)) _ _) _ _ -> do
-        mkUninterpretedFunc (Text.unpack t) ty
-      _ -> throwError "Unsupported type lookup"
+        pure lit
+      _
+        | isJust (arrowResultType ty) -> mkUninterpretedFunc (Text.unpack (C.nameToText name)) ty
+        | otherwise -> throwError "Unsupported type lookup"
+
+arrowResultType :: A.Type -> Maybe A.Type
+arrowResultType (A.TApp (A.TApp (A.TOp (C.Arrow _)) _ _) retTy _) = Just retTy
+arrowResultType _ = Nothing
 
 mkUninterpretedFunc :: String -> A.Type -> BuildState SValue
 mkUninterpretedFunc name = build []
   where
     build :: [SVal] -> A.Type -> BuildState SValue
-    build collected (A.TApp (A.TApp (A.TOp (C.Arrow _)) _argTy _) retTy _) =
-      return $ SFunc $ \arg -> do
-        arg' <- asVal arg
-        build (arg' : collected) retTy
     build collected (A.TBase base _) =
       return $ SVal $ svUninterpreted (baseTyToKind base) name (UINone True) (reverse collected)
-    build _ ty =
-      throwError $ "Unsupported uninterpreted function type layer: " ++ show ty
+    build collected ty
+      | Just retTy <- arrowResultType ty =
+          return $ SFunc $ \arg -> do
+            arg' <- asVal arg
+            build (arg' : collected) retTy
+      | otherwise = throwError $ "Unsupported uninterpreted function type layer: " ++ show ty
 
 instance ProofBuilder T.Chain where
   buildProof chain = do
@@ -418,17 +406,12 @@ lift2' f x y = do
 curry' :: (SValue -> SValue -> BuildState SValue) -> (SValue -> BuildState SValue)
 curry' f x = return $ SFunc $ \y -> f x y
 
-mkFreshSymVar :: Quantifier -> A.TBase -> String -> BuildState SValue
-mkFreshSymVar quant baseTy name = convert <$> var
-  where
-    var :: BuildState SVal
-    var = Trans.symbolicEnv >>= liftIO . svMkSymVar (NonQueryVar $ Just quant) kind (Just name)
-
-    kind :: Kind
-    kind = case baseTy of
-      A.TInt -> KUnbounded
-      A.TBool -> KBool
-      A.TChar -> KChar
+mkFreshSymVar :: Quantifier -> A.TBase -> C.Name -> BuildState SValue
+mkFreshSymVar quant baseTy name = do
+  env <- Trans.symbolicEnv
+  let context = NonQueryVar (Just quant)
+      label = Text.unpack (C.nameToText name)
+  SVal <$> liftIO (svMkSymVar context (baseTyToKind baseTy) (Just label) env)
 
 asVal :: SValue -> BuildState SVal
 asVal (SVal v) = return v
