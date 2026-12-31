@@ -3,7 +3,7 @@
 
 module GCL.SMT.Proof (evaluateAsString) where
 
-import Control.Exception (ErrorCall, Handler (..), catches)
+import Control.Exception (ErrorCall, Handler (..), IOException, catches, displayException)
 import Control.Monad (forM)
 import Control.Monad.Except (MonadError (..))
 import Control.Monad.IO.Class (liftIO)
@@ -77,7 +77,9 @@ runProof timeoutMs expr =
     )
     [ Handler (\e -> return $ Left $ show (e :: ErrorCall)),
       -- For example, z3 rejects a function that has the name of an SBV variable.
-      Handler (\e -> return $ Left $ "The SMT solver reported an error." <> foldMap ("\n\n" <>) (sbvExceptionReceived e))
+      Handler (\e -> return $ Left $ "The SMT solver reported an error." <> foldMap ("\n\n" <>) (sbvExceptionReceived e)),
+      -- SBV can raise a broken pipe error while closing the solver's stdin.
+      Handler (\e -> return $ Left $ "An I/O error occurred while running the SMT solver.\n\n" <> displayException (e :: IOException))
     ]
   where
     toBool :: SVal -> SBool
