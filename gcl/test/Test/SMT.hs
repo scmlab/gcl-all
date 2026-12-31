@@ -9,12 +9,13 @@ import GCL.SMT.Proof (evaluateAsString)
 import GCL.WP.Types (PO (..))
 import Server.FileState (FileState (..))
 import Server.Load (loadAndDig)
+import Server.Refine (refineHoleAndDig, updateHoleExprs)
 import Syntax.Typed.Reduce4 (reduceAll)
 import Test.Tasty (TestTree, localOption, mkTimeout, testGroup)
 import Test.Tasty.HUnit
 
 tests :: TestTree
-tests = testGroup "SMT" [exponents, cases, binders]
+tests = testGroup "SMT" [exponents, cases, binders, globalProperties]
 
 -- The timeout is for regressions, which would compute a huge power.
 exponents :: TestTree
@@ -101,7 +102,6 @@ cases =
     summation before after =
       "con N : Int\n{:\nsum : Int -> Int\nsum n = case n of\n    0 -> 0\n    m -> m + sum (m - 1)\n:}\n{ " <> before <> " }\nskip\n{ " <> after <> " }"
     notCovered = "Unknown.\n\nThe SMT solver cannot handle a case expression that does not cover every value."
-    unfinished = "Unknown.\n\nSome definitions were not fully unfolded, and the result does not establish whether the original proof obligation holds."
 
 binders :: TestTree
 binders =
@@ -123,6 +123,35 @@ binders =
         prove "var x : Int\n{ ⟨ ∃ j : j = 0 : x = 0 ⟩ }\nskip\n{ x = 0 }" >>= assertProved
     ]
 
+globalProperties :: TestTree
+globalProperties =
+  testGroup
+    "global properties"
+    [ testCase "an unfinished global property cannot establish a counterexample" $ do
+        let declaration = "con N, C : Int { C = N }"
+        proveWithin 1 (program declaration "C = 7") >>= (@?= unfinished)
+        proveWithin 2 (program declaration "C = 7") >>= assertProved
+        proveWithin 1 (program declaration "C = C") >>= assertProved,
+      testCase "a refined global property can also reach the reduction limit" $ do
+        let source = program "con C : Int { {! C = N !} }" "C = 7"
+        fs <- loadProgram source
+        -- The property is elaborated in both the declaration and the global list.
+        case fsHoles fs of
+          hole : _ -> do
+            (_, _, result) <- expectRight (refineHoleAndDig "test.gcl" hole source (fsTIState fs))
+            (_, replacement, _, _) <- expectRight result
+            let refined = updateHoleExprs hole replacement [] fs
+            proveFileState 1 refined >>= (@?= unfinished)
+            proveFileState 2 refined >>= assertProved
+          [] -> assertFailure "expected an expression hole"
+    ]
+  where
+    program declaration conclusion =
+      declaration <> "\n{:\nN : Int\nN = next\nnext : Int\nnext = 7\n:}\n{ True }\nskip\n{ " <> conclusion <> " }"
+
+unfinished :: String
+unfinished = "Unknown.\n\nSome definitions were not fully unfolded, and the result does not establish whether the original proof obligation holds."
+
 -- | Needs z3 on the PATH. Without it, the result is an error, not a proof.
 assertProved :: String -> Assertion
 assertProved = (@?= "Q.E.D.")
@@ -137,8 +166,19 @@ prove = proveWithin 100
 
 -- | The same, with a limit on the reduction steps.
 proveWithin :: Int -> Text -> IO String
-proveWithin limit text = case loadAndDig "test.gcl" text of
-  Right (_, Right fs)
-    | [po] <- fsProofObligations fs ->
-        evaluateAsString 10000 (fsGlobalProps fs) (reduceAll limit (fsDefinitions fs) (poPred po))
+proveWithin limit text = loadProgram text >>= proveFileState limit
+
+proveFileState :: Int -> FileState -> IO String
+proveFileState limit fs = case fsProofObligations fs of
+  [po] ->
+    let reduce = reduceAll limit (fsDefinitions fs)
+     in evaluateAsString 10000 (map reduce (fsGlobalProps fs)) (reduce (poPred po))
   _ -> assertFailure "expected a program with one proof obligation"
+
+loadProgram :: Text -> IO FileState
+loadProgram source = do
+  (_, result) <- expectRight (loadAndDig "test.gcl" source)
+  expectRight result
+
+expectRight :: (Show e) => Either e a -> IO a
+expectRight = either (assertFailure . show) pure

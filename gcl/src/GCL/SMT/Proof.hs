@@ -76,15 +76,16 @@ runProof timeoutMs expr =
     toBool :: SVal -> SBool
     toBool = SBV
 
--- | The last argument is a result of 'reduceAll'. A 'Left' means that the
---   reduction limit was reached with a redex remaining.
---   Global properties do not reference definitions.
+-- | Pass the 'reduceAll' results for the global properties and the proof
+--   obligation. A 'Left' means that the reduction limit was reached with a
+--   redex remaining.
 --   A non-positive millisecond budget skips the solver entirely.
-evaluateAsString :: Integer -> [T.Expr] -> Either T.Expr T.Expr -> IO String -- XXX: merging `Either` to a `String` is probably a bad idea
-evaluateAsString timeoutMs globalProps reduced
+evaluateAsString :: Integer -> [Either T.Expr T.Expr] -> Either T.Expr T.Expr -> IO String -- XXX: merging `Either` to a `String` is probably a bad idea
+evaluateAsString timeoutMs reducedGlobalProps reducedPred
   | timeoutMs <= 0 = return "Timeout"
   | otherwise = do
-      let (expr', stripped) = stripImplies (Op.implies (Op.conjunct globalProps) (either id id reduced))
+      let globalProps = map (either id id) reducedGlobalProps
+          (expr', stripped) = stripImplies (Op.implies (Op.conjunct globalProps) (either id id reducedPred))
       result <- runProof timeoutMs expr'
       return $ case result of
         Left err -> "Unknown.\n\n" <> err
@@ -95,8 +96,9 @@ evaluateAsString timeoutMs globalProps reduced
           | stripped ->
               "Unknown.\n\nSome hypotheses were omitted\
               \, and the result does not establish whether the original proof obligation holds."
-          -- The solver takes a definition that is left for an arbitrary value.
-          | isLeft reduced ->
+          -- A counterexample can assign arbitrary values to definitions
+          -- that remain in the hypotheses or the goal.
+          | isLeft reducedPred || any isLeft reducedGlobalProps ->
               "Unknown.\n\nSome definitions were not fully unfolded\
               \, and the result does not establish whether the original proof obligation holds."
           | otherwise -> show proofResult

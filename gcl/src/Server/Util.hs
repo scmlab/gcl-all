@@ -22,7 +22,7 @@ evalSMTProofs fs = do
   let deadline = toInteger started + smtTimeoutMs config * 1000000
   let defnEnv = fsDefinitions fs
   let reduce = reduceAll (smtReductionLimit config) defnEnv
-  let reducedGlobalProps = map (either id id . reduce) (fsGlobalProps fs)
+  let reducedGlobalProps = map reduce (fsGlobalProps fs)
   po <-
     mapM
       ( \po -> do
